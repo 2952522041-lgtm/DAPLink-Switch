@@ -1,0 +1,92 @@
+//! Every invocation explicitly selects --demo, --help or --version.
+use serde_json::Value;
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+fn cli(args: &[&str], code: i32) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_dap"))
+        .args(["--demo", "--json"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(code),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(output.stderr.is_empty());
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn numeric_named_and_direct_id() {
+    for (arg, id) in [
+        ("1", "1af12ab4"),
+        ("central", "375f0497"),
+        ("3", "1af12ab7"),
+        ("375F0497", "375f0497"),
+        ("Tele", "1af12ab7"),
+    ] {
+        let out = cli(&[arg], 0);
+        let d = &out["State"]["Devices"][0];
+        assert_eq!(d["Id"], id);
+        assert_eq!(out["Changed"], arg != "1");
+        if arg != "1" {
+            assert_eq!(d["UndoId"], "1af12ab4");
+        }
+    }
+}
+
+#[test]
+fn reject_invalid_inputs_and_stale_serial() {
+    for input in [
+        &["--native", "1"][..],
+        &["undo"],
+        &["status", "--serial", "abcdef99"],
+        &["--serial", "--demo"],
+        &["set", "bbbbbbbb"],
+        &["add", "a", "xy"],
+        &["add", "two", "375f0497"],
+        &["remove", "tele"],
+        &["menu"],
+        &["restart", "on"],
+        &["--bad"],
+        &["cycle"],
+        &["2", "--cycle"],
+    ] {
+        assert_eq!(cli(input, 2)["Ok"], false);
+    }
+    assert_eq!(cli(&["-s", "0000dead", "2"], 0)["Changed"], true);
+}
+
+#[test]
+fn selecting_and_cancelling_in_terminal() {
+    for (answer, expected) in [("\n", false), ("2\n", true)] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_dap"))
+            .args(["--demo", "menu"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(answer.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(text.contains("已写入并校验 375f0497"), expected);
+    }
+}
+
+#[test]
+fn status_is_a_fresh_demo_each_time() {
+    cli(&["add", "云台 A", "0123abcd"], 0);
+    let s = cli(&["status"], 0);
+    assert_eq!(s["State"]["Profiles"].as_array().unwrap().len(), 3);
+    assert_eq!(s["State"]["Devices"][0]["Serial"], "0000DEAD");
+    assert_eq!(s["State"]["AutoRestart"], false);
+}

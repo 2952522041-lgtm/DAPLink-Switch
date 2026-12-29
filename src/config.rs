@@ -1,0 +1,160 @@
+//! Work with slices of the original bytes. Comments do not need to be UTF-8.
+use anyhow::{bail, ensure, Context, Result};
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Config {
+    pub mode: String,
+    pub id: String,
+    pub rate: String,
+    pub offset: usize,
+}
+
+pub fn address(s: &str) -> Result<String> {
+    ensure!(
+        s.len() == 8 && s.bytes().all(|x| x.is_ascii_hexdigit()),
+        "ID 必须是 8 位十六进制数。"
+    );
+    Ok(s.to_ascii_lowercase())
+}
+
+pub fn serial_ok(s: &str) -> bool {
+    (8..=32).contains(&s.len()) && s.bytes().all(|x| x.is_ascii_hexdigit())
+}
+
+pub fn marker(data: &[u8]) -> bool {
+    let prefix = b"Horco CMSIS-DAP V208";
+    data.get(..prefix.len())
+        .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+        && data
+            .get(prefix.len())
+            .is_none_or(|v| v.is_ascii_whitespace() || *v == 0)
+}
+
+pub fn parse(raw: &[u8]) -> Result<Config> {
+    ensure!(
+        (1..=4096).contains(&raw.len()) && !raw.contains(&0),
+        "CONF.TXT 长度或编码异常。"
+    );
+    let mut c = Config::default();
+    let mut section: &[u8] = b"";
+    let mut base_seen = false;
+    let text = raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw);
+    for line in text.split(|b| matches!(*b, b'\n' | b'\r')) {
+        let item = line
+            .split(|b| matches!(*b, b';' | b'#'))
+            .next()
+            .unwrap()
+            .trim_ascii();
+        if item.is_empty() {
+            continue;
+        }
+        if item[0] == b'[' {
+            let value = item[1..]
+                .strip_suffix(b"]")
+                .context("配置分区格式异常。")?
+                .trim_ascii();
+            ensure!(
+                !value.is_empty() && !value.contains(&b'[') && !value.contains(&b']'),
+                "配置分区格式异常。"
+            );
+            section = value;
+            if section.eq_ignore_ascii_case(b"base") {
+                ensure!(!base_seen, "配置中有重复的 [base]。");
+                base_seen = true;
+            }
+            continue;
+        }
+        let mut parts = item.splitn(2, |b| *b == b'=');
+        let key = parts.next().unwrap().trim_ascii();
+        let val = parts.next().unwrap_or_default().trim_ascii();
+        if section.eq_ignore_ascii_case(b"advance")
+            && key.eq_ignore_ascii_case(b"rate")
+            && (1..=12).contains(&val.len())
+            && val.iter().all(u8::is_ascii_alphanumeric)
+        {
+            c.rate = String::from_utf8_lossy(val).into_owned();
+        }
+        if !section.eq_ignore_ascii_case(b"base") {
+            continue;
+        }
+        if key.eq_ignore_ascii_case(b"mode") {
+            ensure!(c.mode.is_empty() && !val.is_empty(), "mode 缺失或重复。");
+            c.mode = std::str::from_utf8(val)?.to_ascii_lowercase();
+        } else if key.eq_ignore_ascii_case(b"addr") {
+            ensure!(c.id.is_empty(), "addr 重复。");
+            c.id = address(std::str::from_utf8(val)?)?;
+            // val is a nonempty subslice of raw, including for CR-only and BOM files.
+            c.offset = val.as_ptr() as usize - raw.as_ptr() as usize;
+        } else if key.len() > 4
+            && (key[..4].eq_ignore_ascii_case(b"addr") || key[..4].eq_ignore_ascii_case(b"mode"))
+            && !key[4].is_ascii_alphanumeric()
+            && key[4] != b'_'
+        {
+            bail!("mode 或 addr 格式异常。");
+        }
+    }
+    ensure!(
+        !c.id.is_empty() && matches!(c.mode.as_str(), "master" | "slave" | "usb"),
+        "请核对 [base] 下的 mode 和 addr。"
+    );
+    Ok(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preserve_offsets_and_non_utf8() {
+        let mut data = b"\xef\xbb\xbf# \xff 11223344\r\n[ Base ] ; x\n  mode = MASTER\r ADDR = 11223344  # abc\r[advance]\r\naddr=ffffffff\nrate=2M\nesp_down=enable".to_vec();
+        let c = parse(&data).unwrap();
+        assert_eq!(c.rate, "2M");
+        assert_eq!(c.mode, "master");
+        data[c.offset..c.offset + 8].copy_from_slice(b"01234567");
+        assert_eq!(data,b"\xef\xbb\xbf# \xff 11223344\r\n[ Base ] ; x\n  mode = MASTER\r ADDR = 01234567  # abc\r[advance]\r\naddr=ffffffff\nrate=2M\nesp_down=enable");
+    }
+    #[test]
+    fn ambiguous_config_is_rejected() {
+        let ok = "[base]\nmode=master\naddr=0000FFFF\n";
+        for bad in [
+            "mode=master",
+            "addr=88888888",
+            "[BaSe]",
+            "[test",
+            "addr:bad",
+            "mode",
+            "[x]]",
+            "\0",
+        ] {
+            assert!(parse(format!("{ok}{bad}").as_bytes()).is_err(), "{bad}");
+        }
+        for bad in [
+            "",
+            "addr=00000000",
+            "addr=00x00000",
+            "addr=000000000",
+            "addr = ",
+            "mode=usbx\naddr=12345678",
+        ] {
+            assert!(parse(format!("[base]\n{bad}").as_bytes()).is_err());
+        }
+        assert!(parse(&vec![b'a'; 4097]).is_err());
+        assert!(parse(b"[base]\naddr=12345678\nmode=slave\n").is_ok());
+        assert_eq!(parse(ok.as_bytes()).unwrap().id, "0000ffff");
+    }
+    #[test]
+    fn validate_identity() {
+        assert!(serial_ok("aAbbCCdD"));
+        for bad in [
+            "",
+            "000",
+            "1234567*",
+            "12345678\n",
+            "12345678\\",
+            "111111111111111111111111111111111",
+        ] {
+            assert!(!serial_ok(bad));
+        }
+        assert!(!marker(b"Horco CMSIS-DAP V208x"));
+        assert!(marker(b"Horco CMSIS-DAP V208\r\ninfo"));
+    }
+}
