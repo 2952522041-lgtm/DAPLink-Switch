@@ -1,46 +1,17 @@
-# 在团队内用 Git 分发
+# 构建与维护
 
-建议使用一个团队私有仓库，默认分支为 `main`。三组内置地址属于团队配置，准备开源时先确认是否需要替换，并在发布前自行选定许可证。这个独立的 Rust 命令行项目不包含探针固件、第三方硬件设计文件、旧版图形应用或 VS Code 扩展。
-
-## 维护者第一次推送
-
-先在 Git 托管服务上新建空的私有仓库，授予队友读取权限。以下命令适用于已初始化并带有 `v2.1.0` 标签的本地仓库。将 `REPO_URL` 替换为实际克隆地址。推送前请检查提交内容和 Git 作者邮箱。
+[trident-rm/DAPLink-Switch](https://github.com/trident-rm/DAPLink-Switch) 是队内的 Rust 源码仓库。日常安装、切换目标和脚本调用见 [README](README.md)。如需修改代码，可先克隆仓库。
 
 ```sh
-git status
-git log -1 --format=fuller
-git ls-files
-git remote -v
-git tag --list
-git remote add origin REPO_URL
-git push -u origin main
-git push origin v2.1.0
+git clone https://github.com/trident-rm/DAPLink-Switch.git
+cd DAPLink-Switch
 ```
 
-如果收到的是不含历史的 ZIP，请先进入解压目录并执行以下命令，再按上面的步骤关联远端。若使用已有的本地仓库可跳过这一步。
+请在本机配置 Git 的仓库访问权限，避免把令牌写入 URL。README 的安装命令使用本机 Git 获取私有仓库。若安装后仍运行旧版，用 PowerShell 的 `Get-Command dap -All` 或其他终端的 `type -a dap` 检查命令来源。
 
-```sh
-git init -b main
-git add .gitignore .gitattributes Cargo.toml Cargo.lock build.rs src tests README.md TEAM.md
-git commit -m "Release DAPLink Switch 2.1.0"
-git tag v2.1.0
-```
-
-## 队友安装
-
-```sh
-cargo install --git REPO_URL --tag v2.1.0 --locked
-dap --version
-dap --demo central
-```
-
-私有仓库请使用自己的 Git 凭据，不要把令牌写入 URL 或提交到配置文件。若 Git 客户端已经能克隆、Cargo 内置 Git 却无法认证，可临时设置 `CARGO_NET_GIT_FETCH_WITH_CLI=true`，让 Cargo 使用本机 Git 客户端。更多用法见 [Cargo 的安装说明](https://doc.rust-lang.org/cargo/commands/cargo-install.html)。
-
-- WSL 用户希望由 Windows 管理探针时，可在 Windows 和 WSL 中各执行一遍上述安装命令，或选择下文的团队包，只在 WSL 安装一次。
-- 升级时将标签换成团队已验证的新版本，重新执行安装命令。切勿让旧版和新版同时操作同一支探针。
-- 卸载用 `cargo uninstall daplink-switch`，保留本机备份和自定义预设。如果 Windows 和 WSL 分别安装过，需要分别卸载。
-
-终端键盘界面通过 `dap tui` 启动。脚本或 Agent 使用 `dap status --json` 读取状态，按序列号和预期 ID 限制写入。详见 [非交互调用示例](README.md#agent-与脚本)。
+- `main` 用于日常开发。团队安装按版本标签固定，升级时将安装命令中的标签换成已验证的新版本。WSL 默认模式需要同步更新两端。
+- 三个内置地址来自团队配置。若将来考虑公开仓库，先与团队确认地址和许可证。请勿提交真实设备配置、备份、个人路径或预编译的 `bridge/dap.exe`。
+- 仓库只包含 Rust 工具、文档和测试。旧版应用、VS Code 扩展、硬件设计和探针固件单独维护。
 
 ## 构建与审查
 
