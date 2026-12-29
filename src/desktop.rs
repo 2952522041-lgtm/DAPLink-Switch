@@ -408,10 +408,15 @@ fn create() -> Result<HWND> {
         let height = frame.bottom - frame.top;
         let mut area = RECT::default();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0);
+        let title = wide(concat!(
+            "DAPLink Switch ",
+            env!("CARGO_PKG_VERSION"),
+            "  ·  无线地址切换"
+        ));
         let hwnd = CreateWindowExW(
             0,
             CLASS,
-            w!("DAPLink Switch  ·  无线地址切换"),
+            title.as_ptr(),
             style,
             area.left + ((area.right - area.left - width) / 2).max(0),
             area.top + ((area.bottom - area.top - height) / 2).max(0),

@@ -6,7 +6,10 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use std::io::{self, IsTerminal, Write};
 
-pub const HELP: &str = "DAPLink Switch 2.1 · Horco V208
+pub const HELP: &str = concat!(
+    "DAPLink Switch ",
+    env!("CARGO_PKG_VERSION"),
+    " · Horco V208
 
   dap tui                   终端界面，用方向键选择，回车切换，Q 退出
   dap menu                  单次文本菜单，回车取消
@@ -34,7 +37,8 @@ pub const HELP: &str = "DAPLink Switch 2.1 · Horco V208
 请先停止调试、烧录和串口通信。默认手动重新上电。USB 重连无法确认无线目标。
 安装  cargo install --path . --locked
 卸载  cargo uninstall daplink-switch
-";
+"
+);
 
 pub fn clean(s: &str) -> String {
     s.chars()

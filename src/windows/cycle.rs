@@ -1,5 +1,6 @@
 //! Explicit, one-shot IOCTL_USB_HUB_CYCLE_PORT. No user-provided hub or port.
 use super::*;
+use std::ffi::c_void;
 use windows_sys::Win32::{
     Devices::{
         Properties::{
@@ -235,27 +236,49 @@ fn submit(host: &System, p: &Port, raw: &[u8]) -> Result<()> {
     let _guard = lock_volume(p)?;
     ensure!(route(p)? == r, "端口映射发生变化。");
     verify(&hub, &r)?;
-    let request = USB_CYCLE_PORT_PARAMS {
-        ConnectionIndex: r.index,
+    // The checked hub and volume lock stay alive through this one request.
+    issue_cycle(r.index, |input, input_len, output, output_len| {
+        let mut count = 0;
+        if unsafe {
+            DeviceIoControl(
+                hub.0,
+                IOCTL_USB_HUB_CYCLE_PORT,
+                input,
+                input_len,
+                output,
+                output_len,
+                &mut count,
+                null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(count)
+    })
+}
+
+fn issue_cycle(
+    index: u32,
+    send: impl FnOnce(*const c_void, u32, *mut c_void, u32) -> io::Result<u32>,
+) -> Result<()> {
+    let mut request = USB_CYCLE_PORT_PARAMS {
+        ConnectionIndex: port_number(index)?,
         StatusReturned: 0,
     };
-    let mut count = 0;
-    // The request accepts one port index only. Never restart a hub or try other ports.
-    if unsafe {
-        DeviceIoControl(
-            hub.0,
-            IOCTL_USB_HUB_CYCLE_PORT,
-            (&request as *const USB_CYCLE_PORT_PARAMS).cast(),
-            size_of::<USB_CYCLE_PORT_PARAMS>() as u32,
-            null_mut(),
-            0,
-            &mut count,
-            null_mut(),
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error()).context("Windows 未完成单端口循环。");
-    }
+    // usbioctl.h marks StatusReturned as output. Some hub drivers reject
+    // zero output capacity (ERROR_INSUFFICIENT_BUFFER) even for this buffered IOCTL.
+    let buf = (&raw mut request).cast::<c_void>();
+    let size = size_of::<USB_CYCLE_PORT_PARAMS>() as u32;
+    let count = send(buf, size, buf, size)?;
+    // A driver may acknowledge the request without returning data. Actual
+    // re-enumeration and configuration readback are checked by restart::observe.
+    ensure!(
+        count == 0 || count == size,
+        "端口返回数据长度异常（{count} 字节）。"
+    );
+    let status = request.StatusReturned;
+    ensure!(status == 0, "USB 集线器返回错误状态 0x{status:08X}。");
     Ok(())
 }
 
@@ -278,6 +301,57 @@ pub fn run(host: &System, p: &Port, raw: &[u8]) -> restart::Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cycle_supplies_room_for_hub_status() -> Result<()> {
+        assert_eq!(size_of::<USB_CYCLE_PORT_PARAMS>(), 8);
+        issue_cycle(5, |input, input_len, output, output_len| {
+            // Model a hub that rejects a missing or short status buffer with Win32 122.
+            assert_eq!(input_len, 8);
+            assert!(!input.is_null());
+            let params = unsafe { input.cast::<USB_CYCLE_PORT_PARAMS>().read_unaligned() };
+            let (port, status) = (params.ConnectionIndex, params.StatusReturned);
+            assert_eq!((port, status), (5, 0));
+            if output.is_null() || output_len < 8 {
+                return Err(io::Error::from_raw_os_error(
+                    windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER as i32,
+                ));
+            }
+            assert_eq!(output_len, 8);
+            unsafe {
+                output
+                    .cast::<USB_CYCLE_PORT_PARAMS>()
+                    .write_unaligned(params)
+            };
+            Ok(8)
+        })
+    }
+
+    #[test]
+    fn cycle_checks_status_even_after_successful_ioctl() {
+        let err = issue_cycle(5, |_, _, output, len| {
+            assert!(!output.is_null());
+            assert_eq!(len as usize, size_of::<USB_CYCLE_PORT_PARAMS>());
+            let response = USB_CYCLE_PORT_PARAMS {
+                ConnectionIndex: 5,
+                StatusReturned: 0xc0000001,
+            };
+            unsafe {
+                output
+                    .cast::<USB_CYCLE_PORT_PARAMS>()
+                    .write_unaligned(response)
+            };
+            Ok(len)
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("0xC0000001"));
+        assert!(issue_cycle(5, |_, _, _, _| Ok(0)).is_ok());
+        for bytes in [4, 9] {
+            assert!(issue_cycle(5, |_, _, _, _| Ok(bytes)).is_err());
+        }
+        assert!(issue_cycle(0, |_, _, _, _| panic!("invalid port submitted")).is_err());
+    }
+
     #[test]
     fn cycle_rejects_invalid_ports_and_driver_mismatch() {
         assert!(port_number(0).is_err());
