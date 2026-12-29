@@ -6,9 +6,10 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use std::io::{self, IsTerminal, Write};
 
-pub const HELP: &str = "DAPLink Switch 2.0 · Horco V208
+pub const HELP: &str = "DAPLink Switch 2.1 · Horco V208
 
-  dap                       选择主机和目标，回车取消
+  dap tui                   终端界面，用方向键选择，回车切换，Q 退出
+  dap menu                  单次文本菜单，回车取消
   dap 1 | dap trident       Trident   1af12ab4
   dap 2 | dap central       Central   375f0497
   dap 3 | dap tele          Tele      1af12ab7
@@ -24,8 +25,9 @@ pub const HELP: &str = "DAPLink Switch 2.0 · Horco V208
   dap --demo central        临时离线演示，不访问 USB
 
   --serial 序列号, -s       指定唯一主机
+  --expect 当前ID           仅当配置仍匹配时执行切换或撤销
   --native, -n              Linux 直接访问已挂载的配置盘
-  --json                    输出 JSON
+  --json                    非交互 JSON 输出，不触发自动重启授权
   --version, -V             版本
   --help, -h                帮助
 
@@ -53,7 +55,8 @@ pub struct Options {
     pub command: String,
     json: bool,
     cycle: bool,
-    serial: Option<String>,
+    expected: Option<String>,
+    pub(crate) serial: Option<String>,
     values: Vec<String>,
 }
 
@@ -67,6 +70,10 @@ impl Options {
                 "--native" | "-n" => opts.native = true,
                 "--json" => opts.json = true,
                 "--cycle" => opts.cycle = true,
+                "--expect" => {
+                    ensure!(opts.expected.is_none(), "--expect 请只指定一次。");
+                    opts.expected = Some(config::address(args.next().context("缺少预期 ID。")?)?);
+                }
                 "--serial" | "-s" => {
                     let serial = args.next().context("缺少序列号。")?;
                     ensure!(
@@ -86,8 +93,8 @@ impl Options {
             "--demo 与 --native 不可同时使用。"
         );
         let command = if opts.values.is_empty() {
-            if !opts.json && io::stdin().is_terminal() {
-                "menu".into()
+            if !opts.json && io::stdin().is_terminal() && io::stdout().is_terminal() {
+                "tui".into()
             } else {
                 "status".into()
             }
@@ -98,7 +105,7 @@ impl Options {
         let n = opts.values.len();
         let valid=match opts.command.as_str() {
             "status"|"list"|"undo"|"cycle"=>n==0,
-            "menu"|"gui"=>n==0 && !opts.json,
+            "menu"|"gui"|"tui"=>n==0 && !opts.json,
             "restart"=>opts.serial.is_none() && n==1 && matches!(opts.values[0].as_str(),"on"|"off"),
             "remove"=>opts.serial.is_none() && n==1,
             "add"=>opts.serial.is_none() && n==2,
@@ -111,6 +118,10 @@ impl Options {
             }
         };
         ensure!(valid, "参数不正确，请用 dap --help 查看。");
+        ensure!(
+            opts.expected.is_none() || matches!(opts.command.as_str(), "set" | "undo"),
+            "--expect 只能用于切换目标或撤销。"
+        );
         ensure!(
             !opts.cycle || matches!(opts.command.as_str(), "set" | "undo"),
             "--cycle 只能跟在切换目标或 undo 后面。"
@@ -147,6 +158,9 @@ impl Options {
     pub fn execute(&self, e: &Engine) -> Result<u8> {
         let cmd = self.command.as_str();
         let args = &self.values;
+        if cmd == "tui" {
+            return crate::tui::run(crate::tui::Source::Local(e), self.serial.as_deref());
+        }
         if matches!(cmd, "add" | "remove" | "restart") {
             #[cfg(windows)]
             let _gate = if !self.demo {
@@ -207,6 +221,14 @@ impl Options {
             state.devices.get(n).context("探针序号不存在。")?
         };
         ensure!(d.ready, "{}", d.issue);
+        if let Some(expected) = &self.expected {
+            ensure!(
+                &d.id == expected,
+                "当前 ID 为 {}，与预期 {} 不符，已取消。",
+                d.id,
+                expected
+            );
+        }
         if cmd == "cycle" {
             #[cfg(windows)]
             let _gate = crate::windows::lock()?;
@@ -293,7 +315,11 @@ impl Options {
         } else {
             None
         };
-        let mut reply = e.switch(d, target, undo, self.cycle)?;
+        let mut reply = if self.json && !self.cycle {
+            e.unattended(d, target, undo)?
+        } else {
+            e.switch(d, target, undo, self.cycle)?
+        };
         let updated = if self.json {
             match self.state(e) {
                 Ok(s) => Some(s),

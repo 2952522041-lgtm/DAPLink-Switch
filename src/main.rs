@@ -1,11 +1,16 @@
+#![cfg_attr(all(windows, feature = "desktop"), windows_subsystem = "windows")]
+
 mod cli;
 mod config;
+#[cfg(windows)]
+mod desktop;
 mod engine;
 mod files;
 mod picker;
 mod profiles;
 #[cfg(any(windows, test))]
 mod restart;
+mod tui;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -44,6 +49,10 @@ fn run(args: Vec<String>) -> Result<u8> {
     if opts.demo {
         let temp = tempfile::Builder::new().prefix("dap-demo-").tempdir()?;
         let demo = Demo::create(temp.path())?;
+        #[cfg(windows)]
+        if opts.command == "gui" {
+            return desktop::run(temp.path().join("state"), &demo, opts.serial, true);
+        }
         let e = Engine {
             home: temp.path().join("state"),
             host: &demo,
@@ -56,10 +65,17 @@ fn run(args: Vec<String>) -> Result<u8> {
     );
     #[cfg(target_os = "linux")]
     if !opts.native && wsl::active() {
+        if opts.command == "tui" {
+            return tui::run(tui::Source::Windows, opts.serial.as_deref());
+        }
         return wsl::forward(&args, opts.command == "menu");
     }
     let home = platform::home()?;
     ensure!(home.is_absolute(), "配置目录必须是绝对路径。");
+    #[cfg(windows)]
+    if opts.command == "gui" {
+        return desktop::run(home, &platform::System, opts.serial, false);
+    }
     let e = Engine {
         home,
         host: &platform::System,
@@ -69,11 +85,18 @@ fn run(args: Vec<String>) -> Result<u8> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
+    #[cfg(windows)]
+    let (args, show_error) = desktop::launch_args(args);
     let json = args.iter().any(|s| s == "--json");
     match run(args) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
             let msg = format!("{e:#}");
+            #[cfg(windows)]
+            if show_error {
+                desktop::startup_error(&msg);
+                return ExitCode::from(2);
+            }
             if json {
                 println!("{}", serde_json::json!({"Ok":false,"Message":msg}));
             } else {

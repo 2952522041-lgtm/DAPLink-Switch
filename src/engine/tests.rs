@@ -149,6 +149,23 @@ fn no_probe_for_profile_edits_or_preferences() -> Result<()> {
 }
 
 #[test]
+fn machine_mode_never_launches_uac() -> Result<()> {
+    let (tmp, h) = setup()?;
+    let e = Engine {
+        home: tmp.path().join("state"),
+        host: &h,
+    };
+    e.set_restart(true)?;
+    let d = e.state()?.devices.remove(0);
+    let out = e.unattended(&d, "375f0497", false)?;
+    assert_eq!(out.restart, "disabled");
+    assert!(out.changed);
+    assert_eq!(h.restarts.get(), 0);
+    assert!(e.state()?.auto_restart);
+    Ok(())
+}
+
+#[test]
 fn deny_duplicate_slave_wired_readonly_invalid_marker() -> Result<()> {
     let (tmp, mut h) = setup()?;
     let home = tmp.path().join("store");

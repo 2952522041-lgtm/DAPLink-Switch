@@ -4,14 +4,14 @@ use crate::{
     profiles::{self, Profile},
 };
 use anyhow::{ensure, Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::{Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
-#[derive(Serialize, Default, Debug)]
+#[derive(Serialize, Deserialize, Default, Debug, Clone)]
 #[serde(rename_all = "PascalCase")]
 pub struct Device {
     pub serial: String,
@@ -26,7 +26,7 @@ pub struct Device {
     pub port: Port,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct State {
     pub profiles: Vec<Profile>,
@@ -228,6 +228,20 @@ impl Engine<'_> {
         })
     }
     pub fn switch(&self, d: &Device, target: &str, undo: bool, cycle: bool) -> Result<Outcome> {
+        self.switch_impl(d, target, undo, cycle, true)
+    }
+    /// A machine-readable request must never wait for an interactive UAC prompt.
+    pub fn unattended(&self, d: &Device, target: &str, undo: bool) -> Result<Outcome> {
+        self.switch_impl(d, target, undo, false, false)
+    }
+    fn switch_impl(
+        &self,
+        d: &Device,
+        target: &str,
+        undo: bool,
+        cycle: bool,
+        prompt: bool,
+    ) -> Result<Outcome> {
         let target = config::address(target)?;
         let p = &d.port;
         ensure!(
@@ -251,7 +265,7 @@ impl Engine<'_> {
                 "该地址尚未保存。"
             );
         }
-        let restart = self.enabled()?;
+        let restart = prompt && self.enabled()?;
         self.confirm(p)?;
         if cycle {
             self.host.plan_cycle(p)?;

@@ -63,6 +63,7 @@ fn append(all: &mut Vec<Profile>, name: &str, id: &str, existing: bool) -> Resul
                         | "add"
                         | "list"
                         | "menu"
+                        | "tui"
                         | "status"
                         | "remove"
                         | "undo"

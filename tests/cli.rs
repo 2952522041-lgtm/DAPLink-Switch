@@ -90,3 +90,25 @@ fn status_is_a_fresh_demo_each_time() {
     assert_eq!(s["State"]["Devices"][0]["Serial"], "0000DEAD");
     assert_eq!(s["State"]["AutoRestart"], false);
 }
+
+#[test]
+fn agent_calls_never_enter_the_interactive_ui() {
+    let good = cli(
+        &["--serial", "0000DEAD", "--expect", "1AF12AB4", "central"],
+        0,
+    );
+    assert_eq!(good["Changed"], true);
+    assert_eq!(good["RadioVerified"], false);
+    assert_eq!(good["State"]["Devices"][0]["Id"], "375f0497");
+    let stale = cli(&["--expect", "1af12ab7", "central"], 2);
+    assert_eq!(stale["Ok"], false);
+    assert!(stale["Message"].as_str().unwrap().contains("预期"));
+    assert_eq!(cli(&["tui"], 2)["Ok"], false);
+    let piped = Command::new(env!("CARGO_BIN_EXE_dap"))
+        .args(["--demo", "tui"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(piped.status.code(), Some(2));
+    assert!(piped.stdout.is_empty());
+}
