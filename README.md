@@ -31,9 +31,31 @@ cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v3.0.
 
 ### 卸载
 
-```sh
-cargo uninstall daplink-switch
+通过 Cargo 安装的版本可运行 `cargo uninstall daplink-switch` 卸载。便携版直接删除解压目录即可。两种方式都会保留[本地配置和备份](docs/reference.md#本地数据)。
+
+## 试用终端界面
+
+在终端运行 `dap` 或 `dap tui`。**没有连接 Horco 时也可以浏览本地 profile。** 界面约每 2 秒检测设备并重读配置，按 R 可立即刷新。只要配置盘已挂载，接入设备后无需重启程序。
+
+想先试一遍切换和撤销，可以运行 `dap tui --demo-multi`。按 Tab 选中第一台模拟主机，再按 ↓ 预览 Central。此时还没有写入。
+
+```text
+DAPLink  /  离线演示  ·  自动检测 2s
+› 1-1  trident  1af12ab4 2M  SN 0000DEAD
+  1-2  未匹配  1af12ab4 500K  SN 0000DEAD
+FAED:4873  SN 0000DEAD  Bus 1-1
+── Profile ────────────────────────────────────────────────
+  Trident                1af12ab4 2M   当前  trident
+› Central                375f0497 2M         central
+  Tele                   1af12ab7 2M         tele
+[central]  内置
+预览  1af12ab4 2M → 375f0497 2M
+模拟设备，不会访问 USB。
+↑↓ 预览    Enter 应用    U 撤销
+Tab 换主机    R 刷新    Q 退出
 ```
+
+按 Enter 应用，再按 U 撤销。演示只修改临时副本，不访问真实 USB 设备。更多按键见[交互界面](docs/reference.md#交互界面)。
 
 ## Linux 和 WSL 2
 
@@ -62,7 +84,9 @@ WSL 2 只需安装 Linux 版。先在 Windows 用 `usbipd` [转发 USB 设备](d
 
 ### 多台设备分别选择
 
-运行 `dap tui`，按 Tab 选择设备，↑↓ 选择 profile，Enter 只应用到当前设备。再次按 Tab 可操作另一台，每台设备有自己的选择光标。想先试用可运行 `dap tui --demo-multi`，不会访问 USB。
+首次只检测到一台主机时，TUI 自动选中它。多台时按 Tab 选择主机，↑↓ 预览 profile，核对地址和速率后按 Enter，只写入当前主机。再次按 Tab 即可操作另一台，每台独立保留预览。
+
+选中的主机断开后，TUI 会清空选择。即使只剩一台或在原位置重新插入，也要按 Tab 重选主机。预览中的 profile 被编辑或删除时，需要重新用方向键选择。
 
 命令行使用 `dap status` 显示的本机 Bus ID。以下示例分别给两台设备应用不同的 profile，请替换为实际位置。
 
@@ -102,8 +126,6 @@ rate = "500K"
 | `dap set <ID>`         | 用 profile ID 切换配置                              |
 | `dap undo`             | 在重新插拔前撤销该主机最近一次写入                  |
 | `dap status --json`    | 输出设备状态，供脚本或 Agent 读取                   |
-
-**终端快捷键**　<kbd>Tab</kbd> 换主机　<kbd>↑</kbd> <kbd>↓</kbd> 选择　<kbd>Enter</kbd> 应用　<kbd>U</kbd> 撤销　<kbd>R</kbd> 刷新　<kbd>Q</kbd> 退出
 
 ---
 

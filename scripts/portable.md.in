@@ -9,7 +9,9 @@
 | `{command} set central` | 应用 Central 的地址和 `2M` 速率 |
 | `{command} undo` | 重新插拔前撤销当前主机最近一次切换 |
 
-多台主机可运行 `{command} tui --demo-multi` 离线练习。实机运行 `{command} tui`，按 Tab 选主机、↑↓ 选 profile、Enter 应用。命令行可按本机 USB 位置选择设备，例如 `{command} set central --busid 1-2`，请替换实际位置。
+未连接主机也能运行 `{command} tui` 浏览本地 profile。界面约每 2 秒检测设备和配置文件，按 R 立即刷新。首次只有一台主机时自动选中，多台或断开重连后按 Tab 选主机。用 ↑↓ 预览地址和速率，按 Enter 应用，U 撤销，Q 退出。
+
+运行 `{command} tui --demo-multi` 可以用两台模拟主机练习。命令行可按本机 USB 位置选择设备，例如 `{command} set central --busid 1-2`，请替换实际位置。
 
 切换前停止调试、烧录和串口通信。**切换或撤销后，看到「已写入并校验」再手动重新插拔电脑端的 DAPLink。** Linux、WSL 2 和 macOS 先卸载或弹出配置盘。烧录前请核对实际连接的板卡。
 

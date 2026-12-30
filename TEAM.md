@@ -15,7 +15,7 @@ cd DAPLink-Switch
 
 ## 构建与审查
 
-推送到 `main` 或向 `main` 提交 PR 时，[ci.yml](.github/workflows/ci.yml) 在 Linux、Windows 和 macOS 上使用稳定版 Rust 运行 Clippy、测试和离线演示。Linux 还检查格式、最低支持版本 Rust 1.85 和发布脚本。
+推送到 `main` 或向 `main` 提交 PR 时，[ci.yml](.github/workflows/ci.yml) 在 Linux、Windows 和 macOS 上使用稳定版 Rust 运行 Clippy、测试和离线演示。三个平台共用 TUI 状态和后台刷新测试。Linux 和 macOS 还会在伪终端中运行发行程序，验证按键、预览、逐台写入与撤销，以及退出时恢复终端。Linux 另行检查格式、最低支持版本 Rust 1.85 和发布脚本。
 
 ```sh
 cargo fmt --all --check
@@ -23,6 +23,12 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo run --release --locked -- --demo set central --json
 cargo run --release --locked -- --demo-multi set trident --busid 1-2 --expect-rate 500K --json
+```
+
+在 Linux 或 macOS 上，构建完成后可单独运行终端测试。
+
+```sh
+uv run --no-project --python '>=3.11' tests/tui_smoke.py target/release/dap
 ```
 
 在 Linux 上复现其余检查时，使用 rustup 和 uv。发布脚本使用 Python 3.11 及以上版本的标准库，并调用 Git 和 Cargo。
@@ -33,11 +39,11 @@ cargo +1.85.0 test --locked
 uv run --no-project python -B -m unittest discover -s tests
 ```
 
-自动化测试只使用临时配置和模拟设备。实机测试需确认设备识别、写入和撤销结果，并在手动重新插拔后核对无线目标。WSL 2 中需另行验证 USB 转发和配置盘挂载。
+自动化测试只使用临时配置和模拟设备。实机验收时，Windows 双击 `dap.exe`，其他平台运行 `./dap tui`。先不连接探针，确认可以浏览 profile。接入后查看自动检测结果，再按 R 验证手动刷新。选中一台后拔出它，确认剩下的设备没有自动被选中。重新插入后按 Tab 选设备，核对地址和速率预览，再验证写入、撤销和重新插拔后的无线目标。
 
 Linux 挂载测试使用临时的 sysfs、挂载表和模拟命令，不会调用 `sudo`。按[配置盘挂载说明](docs/reference.md#linux-和-wsl-2-挂载配置盘)做实机验收时，检查以下场景。
 
-- 未挂载时，`dap status --json` 只给出提示，TUI 可在另一个终端运行 `dap mount` 后按 R 刷新。
+- 未挂载时，`dap status --json` 只给出提示。在另一个终端运行 `dap mount`，检查 TUI 能否自动发现已挂载设备。
 - 多支探针用 `--busid`、`--serial` 等条件唯一选择挂载对象。重复挂载应复用现有盘。由其他工具挂载的盘不可由 `dap unmount` 卸载。
 - 用 `dap tui --demo-multi` 核对两支同号模拟探针的选择、切换和撤销互不影响。实机验收时，先确认总线位置，分别测试地址变化、速率变化以及 `keep`。核对 `2M` 与 `125K` 互切后的文件长度、其他字段和注释。
 - 在同一次 USB 连接中验证 `undo`。重新插拔后检查旧记录不能撤销。WSL 2 需再次转发和挂载后检查。确认配置和各台设备的备份位于当前用户的 `~/.daplink-switch/`。
@@ -50,7 +56,8 @@ Linux 挂载测试使用临时的 sysfs、挂载表和模拟命令，不会调�
 | `src/windows.rs` | Windows 配置盘与 USB 主机识别、写入互斥 |
 | `src/linux.rs`、`src/linux/mount.rs` | Linux 与 WSL 2 的 USB 身份识别、配置盘挂载和卸载 |
 | `src/macos.rs` | macOS 挂载盘识别和 IOKit |
-| `src/cli/args.rs`、`src/cli.rs`、`src/tui.rs` | clap 参数解析、命令行与 JSON 输出、交互式终端 |
+| `src/cli/args.rs`、`src/cli.rs` | clap 参数解析、命令行与 JSON 输出 |
+| `src/tui.rs`、`src/tui/` | 终端事件、后台检测和写入、逐台预览和渲染 |
 
 ## 发布流程
 
