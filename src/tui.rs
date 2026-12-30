@@ -94,7 +94,11 @@ impl Menu {
         if let Some(d) = self.device() {
             self.note = d.issue.clone();
         } else if self.fixed {
-            self.note = "未找到唯一匹配的主机。请核对序列号。".into();
+            self.note = if self.state.warning.is_empty() {
+                "未找到唯一匹配的主机。请核对序列号。".into()
+            } else {
+                self.state.warning.clone()
+            };
         } else if self.state.devices.len() > 1 {
             self.note = "请按 Tab 选择要操作的主机。".into();
         }
@@ -243,7 +247,11 @@ fn render(m: &Menu, label: &str) -> Result<()> {
             .map_or("未命名", |p| &p.name);
         format!("当前配置   {p}  {}    {}  {}", d.id, d.mode, d.rate)
     } else if m.state.devices.is_empty() {
-        "未连接   请接入 Horco V208 主机并按 R".into()
+        if cfg!(target_os = "linux") {
+            "请运行 dap mount，按 R 刷新".into()
+        } else {
+            "未连接   请接入 Horco V208 主机并按 R".into()
+        }
     } else {
         format!("检测到 {} 支探针，请按 Tab 选择", m.state.devices.len())
     };

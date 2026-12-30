@@ -21,6 +21,7 @@ pub const HELP: &str = concat!(
   dap set 名称              按名称、序号或已保存的 ID 切换
   dap remove 名称           删除自定义预设
   dap undo                  撤销最近一次切换，只改地址
+  dap mount | dap unmount   Linux / WSL 2 挂载或卸载配置盘
   dap gui                   图形选择器
   dap --demo central        临时离线演示，不访问 USB
 
@@ -30,7 +31,7 @@ pub const HELP: &str = concat!(
   --version, -V             版本
   --help, -h                帮助
 
-请先停止调试、烧录和串口通信。写入后请手动重新插拔主机并核对目标板。
+请先停止调试、烧录和串口通信。写入后 Linux 和 macOS 先卸载配置盘，再手动重新插拔主机并核对目标板。
 安装  cargo install --path . --locked
 卸载  cargo uninstall daplink-switch
 "
@@ -97,6 +98,11 @@ impl Options {
         let n = opts.values.len();
         let valid = match opts.command.as_str() {
             "status" | "list" | "undo" => n == 0,
+            "mount" | "unmount" => {
+                ensure!(cfg!(target_os = "linux"), "挂载命令仅适用于 Linux 和 WSL 2。");
+                ensure!(!opts.demo, "离线演示不支持挂载或卸载。");
+                n == 0
+            }
             "menu" | "gui" | "tui" => n == 0 && !opts.json,
             "remove" => opts.serial.is_none() && n == 1,
             "add" => opts.serial.is_none() && n == 2,
@@ -122,7 +128,11 @@ impl Options {
         let mut state = e.state()?;
         if let Some(serial) = &self.serial {
             state.devices.retain(|p| &p.serial == serial);
-            ensure!(state.devices.len() == 1, "找不到唯一的匹配序列号。");
+            ensure!(
+                state.devices.len() == 1,
+                "找不到唯一的匹配序列号。{}",
+                state.warning
+            );
         }
         Ok(state)
     }
@@ -146,6 +156,17 @@ impl Options {
         if cmd == "tui" {
             return crate::tui::run(e, self.serial.as_deref());
         }
+        #[cfg(target_os = "linux")]
+        if matches!(cmd, "mount" | "unmount") {
+            use crate::linux::mount::{change, Action};
+            let action = if cmd == "mount" {
+                Action::Mount
+            } else {
+                Action::Unmount
+            };
+            let _lock = crate::files::session_lock(&e.home)?;
+            return self.report(change(action, self.serial.as_deref(), self.json)?, None);
+        }
         if matches!(cmd, "add" | "remove") {
             #[cfg(windows)]
             let _gate = if !self.demo {
@@ -168,7 +189,8 @@ impl Options {
         }
         ensure!(
             !state.devices.is_empty(),
-            "未检测到 Horco V208 主机，请检查 USB 和配置盘。"
+            "未检测到 Horco V208 主机，请检查 USB 和配置盘。{}",
+            state.warning
         );
         let d = if state.devices.len() == 1 {
             &state.devices[0]
@@ -320,7 +342,7 @@ fn show(e: &Engine, state: &State) {
         "写入后请手动重新插拔主机"
     };
     println!("DAPLink  ·  {label}  ·  {note}\n");
-    if state.devices.is_empty() {
+    if state.devices.is_empty() && state.warning.is_empty() {
         println!("  暂未发现 Horco V208。请检查主机和配置盘。");
         if cfg!(windows) {
             println!("  若已转发到 WSL 2，请在 WSL 中运行 dap status。");
@@ -361,5 +383,26 @@ fn show(e: &Engine, state: &State) {
             p.id,
             if active { "    ← 当前" } else { "" }
         );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn mount_commands_accept_only_a_serial_and_output_mode() {
+    for name in ["mount", "unmount"] {
+        let args = [name, "--serial", "abcd1234", "--json"].map(String::from);
+        let opts = Options::parse(&args).unwrap();
+        assert_eq!(opts.command, name);
+        assert_eq!(opts.serial.as_deref(), Some("ABCD1234"));
+        assert!(opts.json);
+        for invalid in [
+            vec![name, "--demo"],
+            vec![name, "/dev/sda"],
+            vec![name, "--expect", "12345678"],
+            vec![name, "-s", "../bad"],
+        ] {
+            let args: Vec<_> = invalid.into_iter().map(String::from).collect();
+            assert!(Options::parse(&args).is_err());
+        }
     }
 }

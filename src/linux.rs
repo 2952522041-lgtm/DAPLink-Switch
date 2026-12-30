@@ -7,6 +7,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod mount;
+
+const MOUNTINFO: &str = "/proc/self/mountinfo";
+const SYS_BLOCK: &str = "/sys/dev/block";
+
 pub struct System;
 impl Host for System {
     fn label(&self) -> &'static str {
@@ -14,9 +19,12 @@ impl Host for System {
     }
     fn scan(&self) -> Result<Vec<Port>> {
         scan(
-            &fs::read("/proc/self/mountinfo").context("无法读取 Linux 挂载信息。")?,
-            Path::new("/sys/dev/block"),
+            &fs::read(MOUNTINFO).context("无法读取 Linux 挂载信息。")?,
+            Path::new(SYS_BLOCK),
         )
+    }
+    fn mount_hint(&self, ports: &[Port]) -> String {
+        mount::hint(Path::new(SYS_BLOCK), ports)
     }
 }
 
@@ -37,21 +45,22 @@ fn decode(bytes: &[u8]) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
-fn from_mount(line: &[u8], sys: &Path) -> Option<Port> {
-    let f: Vec<_> = line.split(|b| *b == b' ').collect();
-    let sep = f.iter().position(|v| *v == b"-")?;
-    if sep < 6
-        || f.len() < sep + 4
-        || f[3] != b"/"
-        || !matches!(f[sep + 1], b"vfat" | b"msdos" | b"exfat")
-    {
-        return None;
-    }
-    let key = std::str::from_utf8(f[2]).ok()?;
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Block {
+    dev: u64,
+    path: PathBuf,
+    serial: String,
+}
+
+fn device_number(key: &str) -> Option<u64> {
     let (major, minor) = key.split_once(':')?;
-    let dev = libc::makedev(major.parse().ok()?, minor.parse().ok()?);
-    let block = fs::canonicalize(sys.join(key)).ok()?;
-    let usb = block.ancestors().find(|d| d.join("idVendor").is_file())?;
+    Some(libc::makedev(major.parse().ok()?, minor.parse().ok()?) as u64)
+}
+
+fn block(sys: &Path, dev: u64) -> Option<Block> {
+    let key = format!("{}:{}", libc::major(dev), libc::minor(dev));
+    let path = fs::canonicalize(sys.join(key)).ok()?;
+    let usb = path.ancestors().find(|d| d.join("idVendor").is_file())?;
     let field = |name: &str| {
         fs::read_to_string(usb.join(name))
             .ok()
@@ -61,29 +70,61 @@ fn from_mount(line: &[u8], sys: &Path) -> Option<Port> {
         return None;
     }
     let serial = field("serial")?.to_ascii_uppercase();
-    if !config::serial_ok(&serial) {
-        return None;
-    }
-    let ro = |x: &[u8]| x.split(|b| *b == b',').any(|v| v == b"ro");
-    Some(Port {
-        root: decode(f[4])?,
-        serial,
-        identity: block.to_string_lossy().into_owned(),
-        arrival: std::str::from_utf8(f[0]).ok()?.parse().ok()?,
-        dev: Some(dev as u64),
-        readonly: ro(f[5]) || ro(f[sep + 3]),
-    })
+    config::serial_ok(&serial).then_some(Block { dev, path, serial })
 }
 
-fn scan(mounts: &[u8], sys: &Path) -> Result<Vec<Port>> {
+#[derive(Debug, PartialEq, Eq)]
+struct Mount {
+    id: u64,
+    dev: u64,
+    root: PathBuf,
+    fat_volume: bool,
+    readonly: bool,
+}
+
+impl Mount {
+    fn parse(line: &[u8]) -> Option<Self> {
+        let f: Vec<_> = line.split(|b| *b == b' ').collect();
+        let sep = f.iter().position(|v| *v == b"-")?;
+        if sep < 6 || f.len() < sep + 4 {
+            return None;
+        }
+        let ro = |x: &[u8]| x.split(|b| *b == b',').any(|v| v == b"ro");
+        Some(Self {
+            id: std::str::from_utf8(f[0]).ok()?.parse().ok()?,
+            dev: device_number(std::str::from_utf8(f[2]).ok()?)?,
+            root: decode(f[4])?,
+            fat_volume: f[3] == b"/" && matches!(f[sep + 1], b"vfat" | b"msdos" | b"exfat"),
+            readonly: ro(f[5]) || ro(f[sep + 3]),
+        })
+    }
+
+    fn port(&self, sys: &Path) -> Option<Port> {
+        if !self.fat_volume {
+            return None;
+        }
+        let disk = block(sys, self.dev)?;
+        Some(Port {
+            root: self.root.clone(),
+            serial: disk.serial,
+            identity: disk.path.to_string_lossy().into_owned(),
+            arrival: self.id,
+            dev: Some(self.dev),
+            readonly: self.readonly,
+        })
+    }
+}
+
+fn mounts(input: &[u8]) -> impl Iterator<Item = Mount> + '_ {
+    input.split(|b| *b == b'\n').filter_map(Mount::parse)
+}
+
+fn scan(input: &[u8], sys: &Path) -> Result<Vec<Port>> {
     anyhow::ensure!(
         sys.is_dir(),
         "找不到 sysfs 块设备目录。请检查 Linux 的 USB 存储支持。"
     );
-    Ok(mounts
-        .split(|b| *b == b'\n')
-        .filter_map(|line| from_mount(line, sys))
-        .collect())
+    Ok(mounts(input).filter_map(|m| m.port(sys)).collect())
 }
 
 #[cfg(test)]
@@ -117,6 +158,7 @@ mod tests {
         p.dev = Some(dev + 1);
         assert!(p.bytes().is_err());
         assert!(scan(m.replace("vfat", "ext4").as_bytes(), &sys)?.is_empty());
+        assert!(scan(m.replace("vfat", "9p").as_bytes(), &sys)?.is_empty());
         assert!(scan(m.replace("rw,", "ro,").as_bytes(), &sys)?[0].readonly);
         assert!(scan(m.replace(" / ", " /dir ").as_bytes(), &sys)?.is_empty());
         struct Fake<'a>(&'a str, &'a Path);

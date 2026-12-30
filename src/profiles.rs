@@ -67,6 +67,8 @@ fn append(all: &mut Vec<Profile>, name: &str, id: &str, existing: bool) -> Resul
                         | "status"
                         | "remove"
                         | "undo"
+                        | "mount"
+                        | "unmount"
                         | "help"
                         | "install"
                         | "uninstall"

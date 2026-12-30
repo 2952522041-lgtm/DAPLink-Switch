@@ -42,6 +42,16 @@ fn local_edits_use_the_current_user_home_even_in_wsl() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("测试 用户");
     let data = home.join(".daplink-switch");
+    let previous = if cfg!(windows) {
+        tmp.path().join("AppData/DAPLinkSwitch")
+    } else if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/DAPLinkSwitch")
+    } else {
+        home.join(".local/state/daplink-switch")
+    };
+    std::fs::create_dir_all(&previous).unwrap();
+    let old = previous.join("favorites.json");
+    std::fs::write(&old, "untouched").unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_dap"));
     cmd.env(if cfg!(windows) { "USERPROFILE" } else { "HOME" }, &home)
         .env("LOCALAPPDATA", tmp.path().join("AppData"))
@@ -59,7 +69,7 @@ fn local_edits_use_the_current_user_home_even_in_wsl() {
         serde_json::from_slice(&std::fs::read(data.join("favorites.json")).unwrap()).unwrap();
     assert_eq!(profiles[0]["Name"], "备用");
     assert_eq!(profiles[0]["Id"], "0123abcd");
-    assert!(!tmp.path().join("AppData").exists());
+    assert_eq!(std::fs::read_to_string(old).unwrap(), "untouched");
     assert!(!data.join("backups").exists());
 }
 
@@ -108,6 +118,10 @@ fn reject_invalid_inputs_and_stale_serial() {
         &["add", "two", "375f0497"],
         &["remove", "tele"],
         &["menu"],
+        &["mount"],
+        &["unmount"],
+        &["add", "mount", "0123abcd"],
+        &["add", "unmount", "0123abcd"],
         &["--bad"],
     ] {
         assert_eq!(cli(input, 2)["Ok"], false);

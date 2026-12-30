@@ -51,6 +51,9 @@ impl Outcome {
 pub trait Host {
     fn scan(&self) -> Result<Vec<Port>>;
     fn label(&self) -> &'static str;
+    fn mount_hint(&self, _ports: &[Port]) -> String {
+        String::new()
+    }
     fn is_demo(&self) -> bool {
         false
     }
@@ -109,6 +112,7 @@ impl Engine<'_> {
             profiles::defaults()
         });
         let ports = self.host.scan()?;
+        warning.push_str(&self.host.mount_hint(&ports));
         let mut devices = Vec::new();
         for p in &ports {
             let mut d = Device {
