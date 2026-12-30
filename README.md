@@ -4,14 +4,14 @@
 </h1>
 
 <p align="center">
-  用 Rust 编写的 Horco CMSIS-DAP V208 无线主机地址切换工具<br>
+  用 Rust 编写的 Horco CMSIS-DAP V208 无线主机配置切换工具<br>
   <code>Windows</code>　<code>WSL 2</code>　<code>Linux</code>　<code>macOS</code>
 </p>
 
 ## 安装
 
 > [!NOTE]
-> 从 v3.0.0 起，WSL 2 直接使用 Linux 版。请先[转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)，并从旧脚本中移除 `--native` 或 `-n`。各平台统一将预设和备份保存在 `~/.daplink-switch/`，升级时请按需[手动迁移数据](docs/reference.md#本地数据)。
+> 本文适用于 v3.0.0。安装后运行 `dap --version` 核对版本。WSL 2 使用 Linux 版，先[转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)。各平台共用同一种 [TOML 配置格式](docs/reference.md#自定义-profile)。
 
 ### 方法一
 
@@ -39,47 +39,73 @@ cargo uninstall daplink-switch
 
 WSL 2 只需安装 Linux 版。先在 Windows 用 `usbipd` [转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)，再在 WSL 中操作。普通 Linux 直接接入设备即可。
 
-1. 运行 `dap status`。若配置盘尚未挂载，运行 `dap mount`，再用 `dap status` 核对序列号。
+1. 运行 `dap status`。若配置盘尚未挂载，运行 `dap mount`，再用 `dap status` 核对 USB 位置和序列号。
 2. 停止调试、烧录和串口通信，运行 `dap tui` 选择目标。
 3. 确认写入成功后，退出界面。用 `dap unmount` 卸载由 `dap` 挂载的盘，其他挂载点用原工具卸载。卸载成功后再手动重新插拔主机。
 
 重新插拔后，在 WSL 中使用前需重新转发。多支探针和挂载权限问题见[配置盘挂载说明](docs/reference.md#linux-和-wsl-2-挂载配置盘)。
 
-## 切换目标
+## 应用 profile
 
-切换前停止调试、烧录和串口通信。用 `dap status` 查看当前地址和序列号。连接多支探针时，用 `--serial <序列号>` 指定主机。
+一份 profile 指定目标地址和无线速率。先停止调试、烧录和串口通信，运行 `dap status` 查看设备的当前配置。只有一台主机时，可直接运行下表中的命令。
 
-| 目标        | 无线地址   | 切换命令      | 简写    |
-| :---------- | :--------- | :------------ | :------ |
-| **Trident** | `1af12ab4` | `dap trident` | `dap 1` |
-| **Central** | `375f0497` | `dap central` | `dap 2` |
-| **Tele**    | `1af12ab7` | `dap tele`    | `dap 3` |
+| 内置 profile | 无线地址   | 速率 | 切换命令          |
+| :----------- | :--------- | :--- | :---------------- |
+| Trident      | `1af12ab4` | `2M` | `dap set trident` |
+| Central      | `375f0497` | `2M` | `dap set central` |
+| Tele         | `1af12ab7` | `2M` | `dap set tele`    |
 
 > [!IMPORTANT]
-> **切换或撤销后，看到「已写入并校验」再手动重新插拔电脑端的 DAPLink。** Linux、macOS 和 WSL 2 中，先卸载或弹出配置盘。
+> **即使地址相同，应用固定速率的 profile 也可能改写速率。** 请先核对无线对端的设置。需要保持原速率时，使用 `rate = "keep"` 的自定义项。
 >
-> `dap status` 显示的是配置文件中保存的地址。队内实测，V208 主机重新上电后才连到新目标。地址已更新时无需重复写入，烧录前请核对实际连接的板卡。
+> 看到「已写入并校验」后，手动重新插拔电脑端的 DAPLink。Linux、macOS 和 WSL 2 先卸载或弹出配置盘。`dap status` 反映配置文件内容，重新上电后仍需核对实际连接的目标板。
 
-切换时会先备份 `CONF.TXT`，只修改 `[base]` 下的 `addr`，保留 `rate`、`esp_down` 等参数。
+### 多台设备分别选择
+
+运行 `dap tui`，按 Tab 选择设备，↑↓ 选择 profile，Enter 只应用到当前设备。再次按 Tab 可操作另一台，每台设备有自己的选择光标。Windows 窗口中先点「选择主机」，再点目标。想先试用可运行 `dap tui --demo-multi`，不会访问 USB。
+
+命令行使用 `dap status` 显示的本机 Bus ID。以下示例分别给两台设备应用不同的 profile，请替换为实际位置。
+
+```sh
+dap status
+dap set central --busid 1-1
+dap set tele --busid 1-2
+```
+
+也可以组合 `--serial`、`--busid`、`--vid` 和 `--pid`，条件必须同时匹配唯一设备。详见[设备识别与筛选](docs/reference.md#设备识别与筛选)。
+
+### 自定义 profile
+
+运行 `dap config` 获取配置文件的完整路径。首次运行会创建带注释的 `~/.daplink-switch/config.toml`。用文本编辑器加入下面的内容，将示例地址和速率替换为目标板的实际设置。
+
+```toml
+[[profiles]]
+id = "bench"
+name = "调试台"
+description = "实验室备用板"
+address = "0123abcd"
+rate = "500K"
+```
+
+保存后用 `dap list` 查看，运行 `dap set bench` 应用。配置文件由所有探针共用，编辑文件或插入设备都不会触发写入。字段规则见[自定义 profile](docs/reference.md#自定义-profile)。
 
 ## 常用命令
 
-| 命令                    | 功能                                       |
-| ----------------------- | ------------------------------------------ |
-| `dap` 或 `dap tui`      | 打开终端界面                               |
-| `dap gui`               | 打开图形界面，Windows 也可双击 `dap.exe`   |
-| `dap tui --demo`        | 离线演示，不访问 USB                       |
-| `dap list`              | 查看设备与全部预设                         |
-| `dap undo`              | 恢复上一次切换前的地址，完成后手动重新插拔 |
-| `dap add 备用 0123abcd` | 保存本地预设，地址为 8 位十六进制 ID       |
-| `dap set 备用`          | 切换到已保存的预设                         |
-| `dap remove 备用`       | 删除本地预设                               |
-| `dap status --json`     | 输出设备状态，供脚本或 Agent 读取          |
+| 命令                   | 功能                                                |
+| ---------------------- | --------------------------------------------------- |
+| `dap` 或 `dap tui`     | 打开终端界面                                        |
+| `dap gui`              | 打开图形界面，Windows 也可双击 `dap.exe`            |
+| `dap tui --demo-multi` | 用两台模拟主机离线练习                              |
+| `dap list`             | 查看设备与全部 profile                              |
+| `dap config`           | 显示 TOML 配置文件路径                              |
+| `dap set <ID>`         | 用 profile ID 切换配置                              |
+| `dap undo`             | 在重新插拔前撤销该主机最近一次写入                  |
+| `dap status --json`    | 输出设备状态，供脚本或 Agent 读取                   |
 
-**终端快捷键**　<kbd>↑</kbd> <kbd>↓</kbd> 选择　<kbd>Enter</kbd> 切换　<kbd>Tab</kbd> 换主机　<kbd>U</kbd> 撤销　<kbd>R</kbd> 刷新　<kbd>Q</kbd> 退出
+**终端快捷键**　<kbd>Tab</kbd> 换主机　<kbd>↑</kbd> <kbd>↓</kbd> 选择　<kbd>Enter</kbd> 应用　<kbd>U</kbd> 撤销　<kbd>R</kbd> 刷新　<kbd>Q</kbd> 退出
 
 <details>
-<summary>Windows 界面预览</summary>
+<summary>Windows 界面预览（布局示意）</summary>
 
 <p align="center">
   <img src="docs/windows-demo.png" width="360" alt="Windows 离线演示，当前配置为 Trident，可切换到 Central 或 Tele">

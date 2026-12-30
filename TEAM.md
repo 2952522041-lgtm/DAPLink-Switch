@@ -9,8 +9,8 @@ cd DAPLink-Switch
 
 若安装后仍运行旧版，用 PowerShell 的 `Get-Command dap -All` 或其他终端的 `type -a dap` 检查命令来源。
 
-- `main` 用于日常开发。团队安装按版本标签固定。WSL 2 使用 Linux 版，升级时按需[迁移本地数据](docs/reference.md#本地数据)。
-- 三个内置地址来自团队配置。请勿提交真实设备配置、备份、个人路径或预编译程序。
+- `main` 用于日常开发。团队安装按版本标签固定。WSL 2 使用 Linux 版，用 `dap config` 定位[自定义 profile](docs/reference.md#自定义-profile)。
+- 三个内置 profile 由团队维护，速率统一为 `2M`。请勿提交真实设备配置、备份、个人路径或预编译程序。
 - 仓库只包含 Rust 工具、文档和测试。旧版应用、VS Code 扩展、硬件设计和探针固件单独维护。
 
 ## 构建与审查
@@ -21,7 +21,8 @@ cd DAPLink-Switch
 cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
-cargo run --release --locked -- --demo 2 --json
+cargo run --release --locked -- --demo set central --json
+cargo run --release --locked -- --demo-multi set trident --busid 1-2 --expect-rate 500K --json
 ```
 
 在 Linux 上复现其余检查时，使用 rustup 和 uv。发布脚本使用 Python 3.11 及以上版本的标准库，并调用 Git 和 Cargo。
@@ -37,8 +38,9 @@ uv run --no-project python -B -m unittest discover -s tests
 Linux 挂载测试使用临时的 sysfs、挂载表和模拟命令，不会调用 `sudo`。按[配置盘挂载说明](docs/reference.md#linux-和-wsl-2-挂载配置盘)做实机验收时，检查以下场景。
 
 - 未挂载时，`dap status --json` 只给出提示，TUI 可在另一个终端运行 `dap mount` 后按 R 刷新。
-- 多支探针需用 `--serial` 选择挂载对象。重复挂载应复用现有盘。由其他工具挂载的盘不可由 `dap unmount` 卸载。
-- 切换后卸载、重新插拔。WSL 2 再次转发并挂载后，核对配置与撤销结果。检查预设和备份是否位于当前用户的 `~/.daplink-switch/`。
+- 多支探针用 `--busid`、`--serial` 等条件唯一选择挂载对象。重复挂载应复用现有盘。由其他工具挂载的盘不可由 `dap unmount` 卸载。
+- 用 `dap tui --demo-multi` 核对两支同号模拟探针的选择、切换和撤销互不影响。实机验收时，先确认总线位置，分别测试地址变化、速率变化以及 `keep`。核对 `2M` 与 `125K` 互切后的文件长度、其他字段和注释。
+- 在同一次 USB 连接中验证 `undo`。重新插拔后检查旧记录不能撤销。WSL 2 需再次转发和挂载后检查。确认配置和各台设备的备份位于当前用户的 `~/.daplink-switch/`。
 
 Windows 上可另行构建无黑框桌面程序。请单独指定输出目录，避免覆盖默认的命令行程序。桌面启动测试只用模拟数据，自动点选 Central、撤销并关闭窗口。
 
@@ -53,7 +55,8 @@ pwsh -NoProfile -File tests/windows-launch.ps1 -Path dist/DAPLinkSwitch.exe
 | 模块 | 职责 |
 | --- | --- |
 | `src/config.rs`、`src/files.rs` | 字节级解析、文件访问、锁和备份 |
-| `src/engine.rs`、`src/profiles.rs` | 安全检查、切换、撤销、预设 |
+| `src/engine.rs`、`src/profiles.rs` | TOML 校验、profile 匹配、应用和撤销 |
+| `src/usb.rs` | USB 身份、设备筛选和备份目录命名 |
 | `src/windows.rs` | Windows 配置盘与 USB 主机识别、写入互斥 |
 | `src/linux.rs`、`src/linux/mount.rs` | Linux 与 WSL 2 的 USB 身份识别、配置盘挂载和卸载 |
 | `src/macos.rs` | macOS 挂载盘识别和 IOKit |
@@ -99,7 +102,7 @@ git push origin refs/tags/v3.0.0
 ### 验收与失败处理
 
 - 在 [Actions](https://github.com/trident-rm/DAPLink-Switch/actions/workflows/release.yml) 查看本次运行。发布后核对 [Releases](https://github.com/trident-rm/DAPLink-Switch/releases) 中的标签、五个附件和包内 `VERSION.txt`。下载全部附件到同一目录，Linux 运行 `sha256sum -c SHA256SUMS.txt`，macOS 运行 `shasum -a 256 -c SHA256SUMS.txt`。Windows 可用 `Get-FileHash -Algorithm SHA256 *.zip` 逐项比对。
-- 解压对应平台的包，用 `./dap --version` 和 `./dap --demo 2 --json` 核对版本和离线切换。Windows 将 `./dap` 换成 `.\dap.exe`。
+- 解压对应平台的包，用 `./dap --version` 和 `./dap --demo set central --json` 核对版本和离线切换。Windows 将 `./dap` 换成 `.\dap.exe`。
 - 网络或运行器临时故障时，确认标签未移动、没有同名 Release 或草稿，再从 Actions 重跑失败的任务。上传中断若留下草稿，先人工核对并处理草稿。
 - 标签写错时推送与版本匹配的新标签。若需修改代码或已经发布，修复后递增版本并推送新标签。保留已发布的标签和附件，工作流不会覆盖它们。
 

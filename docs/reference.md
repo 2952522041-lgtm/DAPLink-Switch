@@ -2,44 +2,100 @@
 
 [返回 README](../README.md)
 
-## 设备与地址
+## 自定义 profile
 
-`dap status` 和 `dap list` 显示设备、当前地址和预设。可写主机需满足以下条件。
+运行 `dap config`，终端会打印 `~/.daplink-switch/config.toml` 的完整路径。文件不存在时自动创建注释模板，已有文件原样保留。该命令无需连接探针。Windows 上 `~` 对应 `%USERPROFILE%`，WSL 使用当前发行版内的用户目录。
 
-- USB VID `FAED`，PID `4873` 或 `4874`，序列号唯一。
-- FAT 配置盘可写，`README.TXT` 包含 `Horco CMSIS-DAP V208`。
-- `CONF.TXT` 的 `[base]` 段含 `mode=master` 和 8 位十六进制 `addr`。
+用 UTF-8 保存 TOML 文件。每个自定义项使用一段 `[[profiles]]`，所有主机共用一份列表。例如下列两项指向同一地址，分别用于保留当前速率和显式设置 `125K`。
 
-切换前备份原文件，只写 `addr` 的 8 个字节，关闭文件后回读校验。目标与当前地址相同时跳过写入。`dap undo` 仅在最新备份与当前地址匹配时恢复原地址。
+```toml
+[[profiles]]
+id = "bench"
+name = "调试台"
+description = "沿用主机速率"
+address = "0123abcd"
+rate = "keep"
 
-**切换和撤销写入成功后，都需要手动重新插拔电脑端的 DAPLink。** 烧录前核对实际连接的目标板。
+[[profiles]]
+id = "bench-slow"
+name = "调试台低速"
+description = "对端设为 125K 时使用"
+address = "0123abcd"
+rate = "125K"
+```
+
+| 字段 | 规则 |
+| --- | --- |
+| `id` | 稳定的短标识，用于 `dap set <ID>`。英文字母开头，限 1–32 位英文字母、数字、下划线和短横线。忽略大小写，不能重名 |
+| `name` | 显示名，1–40 个字符，可使用中文 |
+| `description` | 单行说明，可省略或留空，最多 200 个字符 |
+| `address` | 8 位十六进制无线地址，按字符串填写，保留前导零 |
+| `rate` | [V208 无线速率](https://oshwhub.com/ylj2000/dap_v208_v305_open)可选 `2M`、`1M`、`500K`、`125K`。`keep` 表示保留设备速率，只改地址 |
+
+内置 `trident`、`central`、`tele` 只读，均为 `2M`。包含内置项最多 100 项，配置文件上限 64 KiB。每个地址和速率的组合只能出现一次。设备状态先匹配地址和速率均相同的项，其次匹配同地址的 `keep`。例如设备的实读值为 `0123abcd` 和 `125K` 时，上例匹配 `bench-slow`。此时应用 `bench` 不会写入，仍显示 `bench-slow`。
+
+保存后运行 `dap list`，或在 TUI 按 R、Windows 窗口点「重新检测」。修改文件、刷新和连接设备均不会自动写入。TOML 解析或校验失败时，暂停应用所有 profile，仍能查询设备和撤销。请按错误提示修复配置并刷新。
+
+## 设备识别与筛选
+
+`dap status` 和 `dap list` 列出当前设备和全部 profile。每台设备单独显示盘符或挂载点、实读地址、速率和匹配的 profile。多台主机可共用同一 profile，也可以分别应用不同的 profile。
+
+| 参数 | 示例 | 含义 |
+| --- | --- | --- |
+| `--serial` 或 `-s` | `0000DEAD` | 探针上报的完整 USB 序列号，8–32 位十六进制 |
+| `--busid` | `1-2` | 当前系统中的 USB 位置。Linux 和 WSL 2 使用本地 USB 路径，Windows 使用 Hub-Port，macOS 使用 8 位十六进制 locationID |
+| `--vid` | `FAED` | 4 位十六进制厂商 ID |
+| `--pid` | `4873` | 4 位十六进制产品 ID，支持 `4873` 和 `4874` |
+
+条件可组合，必须同时匹配唯一设备。指定条件后，匹配零台或多台都报错。未指定时，查询列出所有设备，交互界面可逐台选择，直接切换或撤销要求只有一台。即使只有一台可写，其他匹配项仍计入总数。
+
+USB 位置以 `dap status` 在本机显示的值为准，WSL 内的位置可能与 Windows 上 `usbipd list` 中的 BUSID 不同。设备可具有相同的序列号，用位置进一步区分。四项组合仍重复或位置不可用时，仅允许查看。
+
+```sh
+dap status
+dap set central --vid FAED --pid 4873 --busid 1-1
+dap set tele --busid 1-2
+dap undo --busid 1-1
+```
+
+## 写入与撤销
+
+工具仅写入具有 Horco CMSIS-DAP V208 标识、FAT 配置盘可写、`[base] mode=master` 的主机。先核对设备和当前配置，备份原始 `CONF.TXT`，再修改 `[base] addr` 和需要更新的 `[advance] rate`。即使地址相同，速率有变化也会写入。无需变更则跳过备份和写入。完成后关闭文件并逐字节回读，核对注释、换行、`esp_down` 等其余内容均未改变。
+
+速率字段缺失或值未知时只允许应用 `keep`。重复的 `rate`、`[advance]` 等歧义会阻止写入。无线对端的速率需自行核对，工具只操作选中的主机。
+
+`dap undo` 仅在**同一次 USB 连接中**可用。固定速率操作要求当前地址和速率均与最近写入结果一致，撤销后恢复原地址与速率。`keep` 操作只核对和恢复地址。原 profile 被删除或修改后，仍可按备份撤销。重新插拔、换口或无法辨认连接时，保留原始备份供手动检查，停用对应的撤销记录。
+
+**切换或撤销成功后，先按平台要求卸载或弹出配置盘，再手动重新插拔电脑端的 DAPLink。** 烧录前核对实际连接的目标板。
 
 ## 交互界面
 
 | 入口 | 操作 |
 | --- | --- |
-| `dap tui` | ↑↓、`j` / `k` 或数字选中预设，Enter 写入，U 撤销，Tab 换主机，R 刷新，Q / Esc 退出 |
-| `dap menu` | 单次选择，留空回车取消 |
-| `dap gui` | Windows 原生窗口、macOS 系统列表、Linux 和 WSL 2 上的 Zenity（需图形环境） |
+| `dap tui` | Tab 换主机，↑↓ 或 `j` / `k` 选择 profile，Enter 应用，U 撤销，R 刷新，Q / Esc 退出。每台主机有独立的选择光标 |
+| `dap menu` | 多台时先选主机编号，再输入 profile ID 或 `:undo`，留空回车退出 |
+| `dap gui` | Windows 点「选择主机」后点内置项，或在「更多操作」中选自定义项。macOS 系统列表和 Linux / WSL 2 的 Zenity 先选主机再选目标 |
 
-TUI 最小尺寸为 40 列 × 13 行。`--demo` 使用临时配置，每次从 Trident 开始。
+TUI 最小尺寸为 40 列 × 13 行。`--demo` 模拟一台主机，`--demo-multi` 模拟两台序列号相同、USB 位置不同的主机。每次启动使用新的临时配置和内置项，退出后清除。使用 `dap tui --demo-multi` 可以在同一会话中试用分别切换和撤销。
 
 ## 脚本与 Agent
 
 ```sh
-dap --demo status --json
-dap --demo central --serial 0000DEAD --expect 1af12ab4 --json
+dap --demo-multi status --json
+dap --demo-multi set central --busid 1-2 --expect 1af12ab4 --expect-rate 500K --json
 ```
 
-实机调用时，从 `dap status --json` 的 `State.Devices` 中选取 `Ready=true` 的主机。`--serial` 指定完整 `Serial`，`--expect` 校验当前 `Id`。切换和撤销都支持这两个参数，任一不匹配即停止。
+实机调用时先检查 `dap status --json` 的 `State.Warning`，从 `State.Devices` 中选择 `Ready=true` 的主机。建议将返回的四项 USB 信息作为筛选条件传给 `set` 或 `undo`。`--expect` 核对当前地址，`--expect-rate` 核对当前速率，任一不符即停止。
 
-切换和撤销返回的 `Changed` 表示是否实际写入配置。`Changed=true` 时请提示操作者按平台要求卸载配置盘，手动重新插拔主机，再核对无线目标。工具只校验配置文件，`RadioVerified` 始终为 `false`。
-
-Linux 和 WSL 2 的 `status --json` 只在 `State.Devices` 中列出已挂载的盘。检查 `State.Warning` 可了解未挂载的设备和序列号。`mount` 和 `unmount` 也支持 `--serial` 和 `--json`，其 `Changed` 表示挂载状态是否改变，`State` 为 `null`。再次查询状态请运行 `dap status --json`。
+- `State.Profiles` 每项包含 `Id`、`Name`、`Description`、`Address`、`Rate`、`BuiltIn`。
+- `State.Devices` 每项包含 `Vid`、`Pid`、`Serial`、`BusId`、`Drive`、`Mode`、`ProfileId`、`Address`、`Rate`、`Ready`、`Issue`、`UndoAddress`、`UndoRate`。未匹配的 `ProfileId` 为 `null`。`UndoAddress` 为 `null` 时不可撤销，有地址但 `UndoRate` 为 `null` 时只撤销地址。
+- `set` 和 `undo` 的 `Changed` 表示是否实际写入。`Changed=true` 时请提示操作者卸载配置盘、重新插拔并核对目标。`RadioVerified` 始终为 `false`。
+- Linux 和 WSL 2 仅在 `State.Devices` 中列出已挂载配置盘，未挂载的设备信息见 `State.Warning`。`mount` 和 `unmount` 的 `Changed` 表示挂载状态是否改变。
+- `dap config --json` 返回 `Path`，`Changed` 表示是否创建了文件。配置路径和挂载命令的 `State` 为 `null`。
 
 | 退出码 | 含义 |
 | --- | --- |
-| `0` | 命令完成，查询时设备列表可能为空 |
+| `0` | 命令完成，无筛选查询的设备列表可能为空 |
 | `2` | 参数、设备或校验错误，详情见 `Message` |
 
 ## USB 与平台
@@ -76,16 +132,16 @@ usbipd list
 2. 用 `dap status` 核对主机。TUI 已打开时可以在另一个终端挂载，再按 R 刷新。停止调试、烧录和串口通信后再切换。
 3. 看到「已写入并校验」后运行 `dap unmount`，成功后手动重新插拔主机。由桌面环境或其他工具挂载的盘，使用原工具卸载。卸载失败时检查是否有进程正在使用配置盘。
 
-连接多支探针时，请使用完整 USB 序列号。下例中的 `0000DEAD` 需替换为实际序列号。
+`mount` 和 `unmount` 使用[同一组筛选条件](#设备识别与筛选)，候选范围包含已挂载和未挂载的配置盘。以下用 `1-2` 举例，请替换为本机的实际 Bus ID。
 
 ```sh
-dap mount --serial 0000DEAD
-dap status --serial 0000DEAD
-dap central --serial 0000DEAD
-dap unmount --serial 0000DEAD
+dap mount --busid 1-2
+dap status --busid 1-2
+dap set central --busid 1-2
+dap unmount --busid 1-2
 ```
 
-挂载命令根据 USB 身份选择唯一的整盘或分区，拒绝同一序列号对应多个候选盘的情况。专用挂载点是 `/run/daplink-switch-<UID>-<序列号>`。挂载后会重新核对设备、`README.TXT` 标识和 `CONF.TXT`。校验失败会尝试卸载刚挂载的盘。无法确认挂载点归属时停止，请人工检查。`dap unmount` 仅处理当前用户在专用位置挂载的匹配设备。
+挂载命令要求唯一的整盘或分区。专用挂载点是 `/run/daplink-switch-<UID>-<VID>-<PID>-<序列号>-<Bus ID>`。挂载后重新核对 USB 身份、`README.TXT` 标识和 `CONF.TXT`。校验失败会尝试卸载刚挂载的盘。无法确认挂载点归属时停止，请人工检查。`dap unmount` 仅处理当前用户在专用位置挂载的匹配设备。
 
 **故障排查**
 
@@ -93,20 +149,9 @@ dap unmount --serial 0000DEAD
 - 普通用户执行挂载和卸载时，程序只通过 `sudo` 调用系统的 [mount](https://man7.org/linux/man-pages/man8/mount.8.html) 和 [umount](https://man7.org/linux/man-pages/man8/umount.8.html)。使用 `--json` 或重定向标准流时，程序使用 [sudo -n](https://man7.org/linux/man-pages/man8/sudo.8.html)，需要密码就立即失败。可先在交互终端运行 `dap mount`，再执行脚本。
 - 如果发行版的 util-linux 缺少 `--onlyonce`、`--mkdir` 等选项，可用系统工具手动挂载 FAT 卷，确保当前用户有读写权限。再次运行 `dap status` 核对设备。
 
-从旧版升级时，请从命令中删除 `--native` 或 `-n`。新版 WSL 2 和 Linux 共用同一套代码，不再读取 `DAP_WINDOWS_EXE`。
-
 ## 本地数据
 
-各平台都使用当前用户的 `~/.daplink-switch/`，Windows 上对应 `%USERPROFILE%\.daplink-switch\`。`favorites.json` 保存自定义预设，`backups/<序列号>/` 保存配置备份。卸载程序会保留这些数据。Windows 与各 WSL 发行版使用各自的用户目录。
+- `~/.daplink-switch/config.toml` 保存手写的自定义 profile。
+- `~/.daplink-switch/backups/<VID>-<PID>-<序列号>-<Bus ID>/` 保存写入前的原始 `CONF.TXT`。文件名包含备份顺序、连接标记和操作前后的配置。
 
-从 v2.2.0 升级时，新版不会自动读取或修改下列旧目录。
-
-| 旧版运行环境 | 旧数据目录 |
-| --- | --- |
-| Windows、使用默认模式的 WSL | `%LOCALAPPDATA%\DAPLinkSwitch\` |
-| Linux、直接访问 Linux 配置盘的 WSL | `~/.local/state/daplink-switch/` |
-| macOS | `~/Library/Application Support/DAPLinkSwitch/` |
-
-关闭新旧程序后，在同一平台可将旧目录的 `favorites.json` 和 `backups/` 复制到空的 `~/.daplink-switch/`。保留备份文件名和目录结构，跳过锁文件。如果新目录已有数据，请用 `dap add` 补录缺少的预设，避免覆盖已有文件。
-
-从 Windows 切到 WSL 时只复制预设。各平台备份名的时间格式不同，混合备份可能破坏撤销顺序。需要撤销旧操作时，请先在原平台完成撤销。
+Windows、各 WSL 发行版和其他系统使用各自的用户目录。卸载程序会保留这些文件。
