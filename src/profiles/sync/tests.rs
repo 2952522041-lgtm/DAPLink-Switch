@@ -14,6 +14,80 @@ fn publish(store: &Store, block: &str) -> Result<Report> {
 }
 
 #[test]
+fn manual_and_github_updates_share_one_backup_with_original_metadata() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let store = Store::new(tmp.path());
+    store.init()?;
+    fs::write(&store.local, DEMO)?;
+    let source = store.subscription(false)?;
+    let stamp = "2025-11-15T00:00:00Z";
+    let original = format!("# dap-sync {source} {stamp}\n{DEMO}");
+    fs::write(&store.shared, &original)?;
+    assert_eq!(store.load()?.update_method, Some(UpdateMethod::Github));
+
+    let edited = DEMO.replace("375f0497", "00000002");
+    let block = format!("```toml\n{edited}```");
+    let report = import(&store, source.clone(), &block, false)?;
+    assert!(report.changed);
+    assert_eq!(report.changes.len(), 1);
+    assert_eq!(report.update_method, UpdateMethod::Manual);
+    assert_eq!(store.load()?.update_method, Some(UpdateMethod::Manual));
+    assert_eq!(fs::read_to_string(&store.backup)?, original);
+
+    // Updating only the method and timestamp does not consume the old backup.
+    assert!(!publish(&store, &edited)?.changed);
+    assert_eq!(store.load()?.update_method, Some(UpdateMethod::Github));
+    assert_eq!(rollback(&store)?.update_method, UpdateMethod::Github);
+    assert_eq!(fs::read_to_string(&store.shared)?, original);
+    assert_eq!(store.load()?.synced_at.as_deref(), Some(stamp));
+
+    import(&store, source, &edited, false)?;
+    let manual = fs::read(&store.shared)?;
+    assert!(publish(&store, DEMO)?.changed);
+    assert_eq!(rollback(&store)?.update_method, UpdateMethod::Manual);
+    assert_eq!(fs::read(&store.shared)?, manual);
+    assert_eq!(fs::read_to_string(&store.local)?, DEMO);
+    Ok(())
+}
+
+#[test]
+fn bad_or_stale_imports_preserve_cache_and_backup() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let store = Store::new(tmp.path());
+    let source = store.subscription(false)?;
+    publish(&store, DEMO)?;
+    publish(&store, &DEMO.replace("2M", "1M"))?;
+    let cache = fs::read(&store.shared)?;
+    let backup = fs::read(&store.backup)?;
+    let block = format!("```toml\n{DEMO}```");
+    for input in [
+        String::new(),
+        "profiles=[]".into(),
+        "```toml\n```".into(),
+        format!("```toml\n{DEMO}"),
+        format!("{block}\n\n{block}"),
+        format!("```sh\n{DEMO}```"),
+        format!("{DEMO}\n[[profiles]]\nid='incomplete'"),
+        DEMO.replace("2M", "bad"),
+        DEMO.repeat(34),
+        format!("{DEMO}#{}", "x".repeat(65536)),
+        format!("{block}\n{}", "x".repeat(MAX_INPUT)),
+    ] {
+        assert!(import(&store, source.clone(), &input, false).is_err());
+        assert_eq!(fs::read(&store.shared)?, cache);
+        assert_eq!(fs::read(&store.backup)?, backup);
+    }
+    fs::write(&store.config, "[sync]\nrepo='team/other'\nissue=42")?;
+    assert!(import(&store, source, DEMO, false).is_err());
+    assert_eq!(fs::read(&store.shared)?, cache);
+    assert_eq!(fs::read(&store.backup)?, backup);
+    let report = import(&store, store.subscription(false)?, DEMO, false)?;
+    assert_eq!(report.source, "team/other#42");
+    assert!(!store.backup.exists());
+    Ok(())
+}
+
+#[test]
 fn anonymous_issue_preview_is_read_only_and_rollback_is_offline() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let store = Store::new(tmp.path());

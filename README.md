@@ -43,7 +43,9 @@ dap sync
 dap list
 ```
 
-同步只更新本机的共享清单。断网时可继续使用上次成功同步的配置。用 `dap sync --rollback` 离线恢复上一版共享清单，用 `dap config` 查看订阅源、同步时间和各文件的用途。详见[共享同步](docs/reference.md#共享同步)。
+**连不上 GitHub 或遇到限流时**，TUI 会显示订阅的 Issue 链接。打开链接，点击「共享 Profile」下方 TOML 代码块右上角的复制按钮，回到引导页粘贴即可。未自动导入时按 **F2**。也可在 TUI 主界面按 **P** 直接进入引导页。
+
+命令行可用 `dap sync --stdin < profiles.toml` [离线导入](docs/reference.md#手动导入)。同步和导入都会替换整份共享清单，不写入探针。断网时仍可使用上次保存的清单。用 `dap sync --rollback` 恢复上一版，`dap config` 查看订阅源、更新方式、时间和各文件用途。
 
 ## 试用终端界面
 
@@ -64,7 +66,7 @@ FAED:4873  SN 0000DEAD  Bus 1-1
 预览  1af12ab4 2M → 375f0497 2M
 模拟设备，不会访问 USB。
 ↑↓ 预览    Enter 应用    U 撤销
-Tab 换主机    R 刷新    Q 退出
+Tab 换主机  P 导入  R 刷新  Q 退出
 ```
 
 按 Enter 应用，再按 U 撤销。演示只修改临时副本，不访问真实 USB 设备。更多按键见[交互界面](docs/reference.md#交互界面)。
@@ -130,6 +132,7 @@ rate = "500K"
 | `dap list`             | 查看设备与全部 profile                              |
 | `dap config`           | 显示目录用途、订阅源和同步信息                      |
 | `dap sync`             | 从 GitHub Issue 更新共享清单                         |
+| `dap sync --stdin`     | 从管道或文件重定向离线导入共享清单                  |
 | `dap sync --dry-run`   | 预览共享清单变更                                     |
 | `dap sync --rollback`  | 离线恢复上一版共享清单                               |
 | `dap set <ID>`         | 用 profile ID 切换配置                              |

@@ -1,10 +1,12 @@
 //! The terminal owns the visible selection. The worker never picks a target.
+mod paste;
 mod render;
 mod view;
 mod worker;
 
 use crate::{
     engine::{Engine, Host},
+    profiles::sync,
     usb::Filter,
 };
 use anyhow::{bail, ensure, Result};
@@ -41,11 +43,15 @@ impl Terminal {
         };
         crossterm::style::force_color_output(guard.colors);
         execute!(io::stdout(), EnterAlternateScreen, Hide)?;
+        #[cfg(unix)]
+        execute!(io::stdout(), event::EnableBracketedPaste)?;
         Ok(guard)
     }
 }
 impl Drop for Terminal {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        let _ = execute!(io::stdout(), event::DisableBracketedPaste);
         if self.colors {
             let _ = execute!(io::stdout(), ResetColor);
         }
@@ -57,6 +63,7 @@ impl Drop for Terminal {
 #[derive(Default)]
 struct Screen {
     view: View,
+    paste: Option<paste::Page>,
     notice: Option<Result<String>>,
     writing: bool,
     syncing: bool,
@@ -74,17 +81,58 @@ impl Screen {
                 self.view.clear_preview();
             }
         }
-        if update.synced.is_some() {
-            self.syncing = false;
-        }
         self.view.update(update.state);
-        self.notice = update.result.or(update.synced);
+        self.notice = update.result;
+        if let Some(result) = update.synced {
+            self.syncing = false;
+            if let Some(page) = &mut self.paste {
+                page.finish(result);
+            } else if let Err(err) = result {
+                if let Some(failure) = err.downcast_ref::<sync::Unavailable>() {
+                    let reason = format!("共享配置同步失败。{}", failure.reason);
+                    self.paste = Some(paste::Page::new(failure.subscription.clone(), Some(reason)));
+                } else {
+                    self.notice = Some(Err(err));
+                }
+            } else {
+                self.notice = Some(result.map(|report| report.message));
+            }
+        }
         true
+    }
+
+    fn event(&mut self, event: Event, requests: &SyncSender<Request>) -> Result<bool> {
+        if let Some(page) = &mut self.paste {
+            if page.handle(event, requests)? {
+                self.paste = None;
+            }
+        } else if let Event::Key(key) = event {
+            if key.kind == KeyEventKind::Press && !self.writing {
+                if matches!(key.code, KeyCode::Esc | KeyCode::Char('q' | 'Q'))
+                    || key.modifiers.contains(KeyModifiers::CONTROL)
+                        && key.code == KeyCode::Char('c')
+                {
+                    return Ok(true);
+                }
+                self.key(key.code, requests)?;
+            }
+        }
+        Ok(false)
     }
 
     fn key(&mut self, code: KeyCode, requests: &SyncSender<Request>) -> Result<()> {
         self.notice = None;
         match code {
+            KeyCode::Char('p' | 'P') if !self.syncing => {
+                if let Some(source) = &self.view.state.subscription {
+                    self.paste = Some(paste::Page::new(source.clone(), None));
+                } else {
+                    self.notice = Some(Err(anyhow::anyhow!(
+                        "无法读取订阅源。{}",
+                        self.view.state.warning
+                    )));
+                }
+            }
             KeyCode::Char('s' | 'S') if !self.demo && !self.syncing => {
                 match requests.try_send(Request::Sync) {
                     Ok(()) => self.syncing = true,
@@ -140,25 +188,16 @@ fn interact(
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => bail!("检测任务已停止。"),
         }
-        if dirty {
-            render::draw(&screen, host.label(), terminal.colors)?;
+        // Coalesce redraws when the terminal delivers a whole paste as keys.
+        if dirty && (screen.paste.is_none() || !event::poll(Duration::ZERO)?) {
+            render::draw(&mut screen, host.label(), terminal.colors)?;
             dirty = false;
         }
         if !event::poll(Duration::from_millis(50))? {
             continue;
         }
-        match event::read()? {
-            Event::Key(key) if key.kind == KeyEventKind::Press && !screen.writing => {
-                if matches!(key.code, KeyCode::Esc | KeyCode::Char('q' | 'Q'))
-                    || key.modifiers.contains(KeyModifiers::CONTROL)
-                        && key.code == KeyCode::Char('c')
-                {
-                    break;
-                }
-                screen.key(key.code, &requests)?;
-            }
-            Event::Resize(_, _) => {}
-            _ => continue,
+        if screen.event(event::read()?, &requests)? {
+            break;
         }
         dirty = true;
     }

@@ -1,7 +1,33 @@
 use super::Subscription;
 use anyhow::{bail, ensure, Context, Result};
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
-use std::time::{Duration, SystemTime};
+use std::{
+    fmt,
+    time::{Duration, SystemTime},
+};
+
+// Only transport failures and temporary HTTP errors offer the paste fallback.
+#[derive(Debug)]
+pub struct Unavailable {
+    pub subscription: Subscription,
+    pub reason: String,
+}
+
+impl fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "无法获取 {}。{}", self.subscription, self.reason)
+    }
+}
+
+impl std::error::Error for Unavailable {}
+
+fn unavailable(source: &Subscription, reason: impl Into<String>) -> anyhow::Error {
+    Unavailable {
+        subscription: source.clone(),
+        reason: reason.into(),
+    }
+    .into()
+}
 
 pub(super) fn get(source: &Subscription) -> Result<Vec<u8>> {
     let url = format!(
@@ -16,17 +42,28 @@ pub(super) fn get(source: &Subscription) -> Result<Vec<u8>> {
         .timeout_global(Some(Duration::from_secs(15)))
         .build()
         .new_agent();
-    let mut response = agent
+    let response = agent
         .get(&url)
         .header("Accept", "application/vnd.github+json")
         .call()
-        .context("无法连接 GitHub，请检查网络。")?;
+        .map_err(|e| unavailable(source, format!("无法连接 GitHub，请检查网络（{e}）。")))?;
+    read_response(source, response)
+}
+
+fn read_response(
+    source: &Subscription,
+    mut response: ureq::http::Response<ureq::Body>,
+) -> Result<Vec<u8>> {
     match response.status().as_u16() {
-        200 => Ok(response
+        200 => response
             .body_mut()
             .with_config()
-            .limit(1024 * 1024)
-            .read_to_vec()?),
+            .limit(super::MAX_INPUT as u64)
+            .read_to_vec()
+            .map_err(|err| match err {
+                ureq::Error::BodyExceedsLimit(_) => anyhow::anyhow!("GitHub 响应超过 1 MiB。"),
+                _ => unavailable(source, format!("读取 GitHub 响应失败（{err}）。")),
+            }),
         403 | 429 => {
             let headers = response.headers();
             let reset = headers
@@ -42,14 +79,24 @@ pub(super) fn get(source: &Subscription) -> Result<Vec<u8>> {
                 .is_some_and(|v| v == "0")
             {
                 if let Some(wait) = reset {
-                    bail!(
-                        "GitHub 匿名请求已限流，请约 {} 分钟后重试。",
-                        wait.as_secs() / 60 + 1
-                    );
+                    return Err(unavailable(
+                        source,
+                        format!(
+                            "GitHub 匿名请求已限流，请约 {} 分钟后重试。",
+                            wait.as_secs() / 60 + 1
+                        ),
+                    ));
                 }
             }
-            bail!("GitHub 拒绝访问或匿名请求已限流，请稍后重试。");
+            Err(unavailable(
+                source,
+                "GitHub 拒绝访问或匿名请求已限流，请稍后重试。",
+            ))
         }
+        status @ (408 | 500..=599) => Err(unavailable(
+            source,
+            format!("GitHub 请求失败（HTTP {status}），请稍后重试。"),
+        )),
         404 | 410 => bail!("未找到公开 Issue，请检查 dap config 中的订阅源。"),
         status => bail!("GitHub 请求失败（HTTP {status}），请核对订阅源。"),
     }
@@ -63,6 +110,10 @@ pub(super) fn payload(response: &[u8]) -> Result<String> {
         "该编号是 PR，请指定 Issue。"
     );
     let body = json["body"].as_str().context("Issue 缺少正文。")?;
+    toml_block(body)?.context("Issue 正文缺少 TOML 代码块。")
+}
+
+pub(super) fn toml_block(body: &str) -> Result<Option<String>> {
     let mut found = None;
     let mut events = Parser::new(body).into_offset_iter();
     while let Some((event, span)) = events.next() {
@@ -93,5 +144,27 @@ pub(super) fn payload(response: &[u8]) -> Result<String> {
         }
         found = Some(text);
     }
-    found.context("Issue 正文缺少 TOML 代码块。")
+    Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_temporary_http_errors_offer_a_browser_fallback() -> Result<()> {
+        let source = Subscription::default();
+        for status in [403, 408, 429, 500, 503, 301, 400, 404, 410] {
+            let response = ureq::http::Response::builder()
+                .status(status)
+                .body(ureq::Body::builder().data(""))?;
+            let err = read_response(&source, response).unwrap_err();
+            assert_eq!(
+                err.is::<Unavailable>(),
+                matches!(status, 403 | 408 | 429 | 500 | 503),
+                "{status}"
+            );
+        }
+        Ok(())
+    }
 }

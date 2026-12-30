@@ -1,4 +1,7 @@
-use super::{Screen, View};
+use super::{
+    paste::{Page, Stage},
+    Screen, View,
+};
 use crate::{cli::clean, config};
 use crossterm::{
     cursor::MoveTo,
@@ -36,7 +39,7 @@ fn clip(text: &str, width: usize) -> String {
 
 fn preview(view: &View) -> String {
     if view.state.profiles.is_empty() {
-        return "按 S 同步或编辑 profiles/local.toml".into();
+        return "按 S 同步、P 导入或编辑本地清单".into();
     }
     let Some(d) = view.device() else {
         return if view.state.devices.is_empty() {
@@ -141,6 +144,68 @@ fn wrap(text: &str, width: usize, rows: usize) -> Vec<String> {
     lines
 }
 
+fn paste_layout(page: &mut Page, demo: bool, width: usize, height: usize) -> Vec<Line> {
+    let mut body = Vec::new();
+    let mut add = |text: &str, color, limit| {
+        body.extend(
+            wrap(text, width, limit)
+                .into_iter()
+                .map(|s| Line::new(s, color)),
+        );
+    };
+    let (title, status, keys) = match &page.stage {
+        Stage::Done(report) => {
+            add(&report.message, Color::Green, 12);
+            for change in &report.changes {
+                add(change, Color::White, 32);
+            }
+            ("共享配置已导入", "未写入探针。".to_owned(), "Enter 返回")
+        }
+        Stage::Saving => return vec![Line::new("正在校验并保存共享清单…", Color::Cyan)],
+        stage => {
+            if let Some(problem) = &page.problem {
+                add(problem, Color::Yellow, 6);
+            }
+            add("1. 用浏览器打开以下链接", Color::White, 2);
+            add(&page.source.url(), Color::Cyan, 10);
+            add(
+                "2. 找到「共享 Profile」下的 TOML 代码块，点击右上角的复制按钮。",
+                Color::White,
+                3,
+            );
+            add("3. 回到此终端，粘贴完整清单。", Color::White, 2);
+            add("导入会替换全部共享配置，不写入探针。", Color::Yellow, 2);
+            let status = match stage {
+                Stage::Waiting(input) if input.is_empty() => "等待粘贴… 未自动导入时按 F2".into(),
+                Stage::Waiting(input) => format!("已收到 {} 字节，按 F2 导入", input.len()),
+                _ => "超过 1 MiB，按 F2 清空后重试".into(),
+            };
+            ("粘贴导入共享配置", status, "Esc 取消")
+        }
+    };
+    let title = if demo {
+        format!("{title} · 离线演示")
+    } else {
+        title.to_owned()
+    };
+    let mut lines = vec![Line::new(title, Color::Cyan)];
+    let visible = height - 3;
+    page.scroll = page.scroll.min(body.len().saturating_sub(visible));
+    let keys = if body.len() > visible {
+        format!(
+            "{keys}    ↑↓ 滚动  {}/{}",
+            page.scroll + 1,
+            body.len() - visible + 1
+        )
+    } else {
+        keys.to_owned()
+    };
+    lines.extend(body.into_iter().skip(page.scroll).take(visible));
+    lines.push(Line::new(status, Color::Cyan));
+    lines.push(Line::new(keys, Color::White));
+    lines
+}
+
 fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line> {
     let v = &screen.view;
     let devices = &v.state.devices;
@@ -211,10 +276,21 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
         None => format!("共 {} 台，Tab 选择主机", devices.len()),
     };
     lines.push(Line::new(device_detail, Color::Grey));
-    let title = match (screen.demo, &v.state.synced_at) {
-        (true, _) => "── Profile · 离线演示 ".to_owned(),
-        (false, Some(stamp)) => format!("── Profile · 同步 {stamp}"),
-        (false, None) => "── Profile · 尚未同步 ".to_owned(),
+    let title = match &v.state.synced_at {
+        Some(stamp) => {
+            let method = v
+                .state
+                .update_method
+                .map_or("同步", |method| method.label());
+            let title = format!("── Profile · {method} {stamp}");
+            if title.width() > width {
+                format!("── {method} {stamp}")
+            } else {
+                title
+            }
+        }
+        None if screen.demo => "── Profile · 离线演示 ".to_owned(),
+        None => "── Profile · 尚未同步 ".to_owned(),
     };
     lines.push(Line::new(
         format!("{title}{}", "─".repeat(width.saturating_sub(title.width()))),
@@ -260,22 +336,29 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
     lines.extend(notes.into_iter().map(|s| Line::new(s, color)));
     lines.push(Line::new("↑↓ 预览    Enter 应用    U 撤销", Color::White));
     let keys = if screen.demo {
-        "Tab 换主机    R 刷新    Q 退出"
+        "Tab 换主机  P 导入  R 刷新  Q 退出"
     } else {
-        "Tab 换主机  S 同步  R 刷新  Q 退出"
+        "Tab 换主机 S 同步 P 导入 R 刷新 Q 退出"
     };
     lines.push(Line::new(keys, Color::Cyan));
     lines
 }
 
-pub(super) fn draw(screen: &Screen, label: &str, colors: bool) -> io::Result<()> {
+pub(super) fn draw(screen: &mut Screen, label: &str, colors: bool) -> io::Result<()> {
     let (cols, rows) = terminal::size()?;
     let width = (cols.saturating_sub(2) as usize).min(96);
     let x = (cols.saturating_sub(width as u16)) / 2;
-    let lines = if fits((cols, rows)) {
-        layout(screen, label, width, rows.into())
+    let lines = if !fits((cols, rows)) {
+        let msg = if screen.paste.is_some() {
+            "请放大终端至 40 × 13，Esc 返回"
+        } else {
+            "请放大终端至 40 × 13，Q 退出"
+        };
+        vec![Line::new(msg, Color::Yellow)]
+    } else if let Some(page) = &mut screen.paste {
+        paste_layout(page, screen.demo, width, rows.into())
     } else {
-        vec![Line::new("请放大终端至 40 × 13，Q 退出", Color::Yellow)]
+        layout(screen, label, width, rows.into())
     };
     let mut out = io::stdout().lock();
     queue!(out, MoveTo(0, 0), Clear(ClearType::All))?;
@@ -317,6 +400,31 @@ mod tests {
         assert!(wrap(&"长".repeat(150), 39, 3)
             .iter()
             .all(|s| s.width() <= 39));
+    }
+
+    #[test]
+    fn narrow_import_page_wraps_the_full_link_and_keeps_exit_visible() {
+        let source = crate::profiles::Subscription {
+            repo: format!("{}/{}", "a".repeat(100), "b".repeat(100)),
+            issue: u64::MAX,
+        };
+        let url = source.url();
+        let mut page = Page::new(source, Some("无法连接 GitHub。".into()));
+        let lines = paste_layout(&mut page, false, 38, 13);
+        let text: String = lines.iter().map(|line| line.text.as_str()).collect();
+        assert!(text.contains(&url));
+        assert!(text.contains("等待粘贴") && text.contains("F2"));
+        assert!(lines.last().unwrap().text.contains("↑↓"));
+        page.scroll = usize::MAX;
+        let end = paste_layout(&mut page, false, 38, 13);
+        assert!(end
+            .iter()
+            .any(|line| line.text.contains("替换全部共享配置")));
+        for screen in [lines, end] {
+            assert!(screen.len() <= 13);
+            assert!(screen.iter().all(|line| line.text.width() <= 38));
+            assert!(screen.last().unwrap().text.contains("Esc 取消"));
+        }
     }
 
     #[test]

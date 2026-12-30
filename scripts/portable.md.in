@@ -7,10 +7,13 @@
 | `{command} status` | 查看主机的 USB 位置、地址、速率和当前 profile |
 | `{command} tui` | 打开终端界面 |
 | `{command} sync` | 手动同步 GitHub Issue 中的共享配置 |
+| `{command} sync --stdin` | 从管道或重定向文件离线导入完整共享清单 |
 | `{command} set shared/central` | 应用同步后的 Central 配置 |
 | `{command} undo` | 重新插拔前撤销当前主机最近一次切换 |
 
 首次使用时，运行 `{command} sync` 或在 TUI 按 S 从 [Issue #1](https://github.com/trident-rm/DAPLink-Switch/issues/1) 获取共享配置。同步不写探针。断网仍可使用上一次的清单，`{command} sync --rollback` 可恢复上一版共享清单。
+
+连不上 GitHub 时，按 TUI 引导打开 Issue，复制「共享 Profile」下的完整 TOML 代码块并粘贴回终端。未自动导入时按 F2。也可在主界面按 P 直接[手动导入](docs/reference.md#手动导入)。导入会替换全部共享配置。
 
 未连接主机也能运行 `{command} tui` 浏览本地 profile。界面约每 2 秒检测设备和配置文件，按 R 立即刷新本地状态。首次只有一台主机时自动选中，多台或断开重连后按 Tab 选主机。用 ↑↓ 预览地址和速率，按 Enter 应用，U 撤销，Q 退出。
 

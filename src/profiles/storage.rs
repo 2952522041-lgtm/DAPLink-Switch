@@ -50,6 +50,10 @@ impl fmt::Display for Subscription {
 }
 
 impl Subscription {
+    pub fn url(&self) -> String {
+        format!("https://github.com/{}/issues/{}", self.repo, self.issue)
+    }
+
     fn validate(&self) -> Result<()> {
         let valid = |s: &str| {
             !matches!(s, "" | "." | "..")
@@ -77,14 +81,37 @@ struct Settings {
 
 // The first comment travels with the snapshot, including on rollback. The
 // payload below it has exactly the same TOML schema as local.toml.
-const PREFIX: &str = "# dap-sync ";
 const CACHE_LIMIT: usize = MAX_BYTES + 512;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateMethod {
+    Github,
+    Manual,
+}
+
+impl UpdateMethod {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Github => "GitHub 同步",
+            Self::Manual => "手动导入",
+        }
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Github => "# dap-sync ",
+            Self::Manual => "# dap-import ",
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Snapshot {
     pub raw: Vec<u8>,
     pub entries: Vec<Profile>,
     pub origin: Option<String>,
+    pub update_method: Option<UpdateMethod>,
     pub synced_at: Option<String>,
 }
 
@@ -97,7 +124,11 @@ impl Snapshot {
         let text = std::str::from_utf8(&raw)?;
         let mut origin = None;
         let mut synced_at = None;
-        let payload = if let Some(header) = text.strip_prefix(PREFIX) {
+        let update_method = [UpdateMethod::Github, UpdateMethod::Manual]
+            .into_iter()
+            .find(|method| text.starts_with(method.prefix()));
+        let payload = if let Some(method) = update_method {
+            let header = &text[method.prefix().len()..];
             let (line, payload) = header.split_once('\n').context("共享缓存缺少正文。")?;
             let (source, stamp) = line
                 .trim_end()
@@ -121,13 +152,14 @@ impl Snapshot {
             raw,
             entries,
             origin,
+            update_method,
             synced_at,
         })
     }
 
-    pub fn encode(source: &Subscription, payload: &str) -> Vec<u8> {
+    pub fn encode(source: &Subscription, method: UpdateMethod, payload: &str) -> Vec<u8> {
         let stamp = humantime::format_rfc3339_seconds(SystemTime::now());
-        format!("{PREFIX}{source} {stamp}\n{payload}").into_bytes()
+        format!("{}{source} {stamp}\n{payload}", method.prefix()).into_bytes()
     }
 }
 
@@ -135,6 +167,7 @@ pub struct Catalog {
     pub profiles: Vec<Profile>,
     pub subscription: Subscription,
     pub origin: Option<String>,
+    pub update_method: Option<UpdateMethod>,
     pub synced_at: Option<String>,
 }
 
@@ -237,6 +270,7 @@ impl<'a> Store<'a> {
             profiles,
             subscription,
             origin: shared.origin,
+            update_method: shared.update_method,
             synced_at: shared.synced_at,
         })
     }

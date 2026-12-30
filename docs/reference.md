@@ -24,11 +24,13 @@
 | --- | --- |
 | `dap sync --dry-run` | 联网预览新增、删除和修改，不写入本地文件 |
 | `dap sync` 或 TUI 按 S | 联网获取并校验完整清单，直接替换共享缓存，远端移除的条目随之删除 |
+| `dap sync --stdin` 或 TUI 按 P | [手动导入](#手动导入)完整共享清单，全程离线 |
+| `dap sync --stdin --dry-run` | 从标准输入校验并预览变更，不修改本地文件 |
 | `dap sync --rollback` | 离线恢复上一版共享清单，消耗这份回滚备份。设备上的写入请用 `dap undo` 撤销 |
 
 其他命令、启动 TUI 和按 R 均不联网。同步无需连接设备，不会自动写入探针。网络错误、GitHub 限流、PR 编号、缺失或多个 TOML 块、空清单和字段错误都会停止更新。再次同步相同内容时，保留已有回滚版本。
 
-用 `dap config` 查看完整路径、各文件用途、订阅源、UTC 同步时间和条目数。首次执行会创建主配置与本地清单的注释模板。Windows 上 `~` 对应 `%USERPROFILE%`，WSL 使用当前发行版内的用户目录。
+用 `dap config` 查看完整路径、各文件用途、订阅源、更新方式、UTC 更新时间和条目数。首次执行会创建主配置与本地清单的注释模板。Windows 上 `~` 对应 `%USERPROFILE%`，WSL 使用当前发行版内的用户目录。
 
 要订阅另一篇公开 Issue，在 `~/.daplink-switch/config.toml` 中设置仓库和正整数编号，以下为示例。
 
@@ -39,6 +41,32 @@ issue = 42
 ```
 
 更换来源后，首次成功同步前仍使用旧缓存。用 `dap config` 核对订阅源和当前缓存来源。成功换源会清除旧来源的回滚记录。
+
+### 手动导入
+
+**请复制完整清单。** 导入通过校验后会直接替换 `profiles/shared.toml`，不会合并条目，也不会修改 `profiles/local.toml` 或写入探针。导入沿用当前订阅源的备份和回滚规则。下次成功从 GitHub 同步时，远端清单会覆盖手动导入的版本。
+
+1. 在 TUI 按 **P**。按 S 遇到断网、超时或限流时会自动进入同一页，显示失败原因和当前 Issue 的网页链接。
+2. 用浏览器打开链接，找到「共享 Profile」下的 TOML 代码块，点击右上角的复制按钮。
+3. 回到引导页，用终端的粘贴快捷键或菜单粘贴。支持整段粘贴的终端会自动导入。若显示已接收的字节数，粘贴完毕后按 **F2**。输入中的换行会保留。
+4. 成功后用 ↑↓ 查看变更，按 Enter 返回。校验失败可重新粘贴，等待输入时按 Esc 取消。
+
+`dap sync` 遇到网络错误时输出链接和操作说明，返回退出码 2。只有 TUI 接受交互式粘贴。`--stdin` 从管道或重定向文件读到 EOF，连接交互终端时立即报错退出。可以提供 UTF-8 纯 TOML、单个 `toml` 围栏代码块，或包含唯一一个该代码块的 Issue 正文。输入最多 1 MiB，其中 TOML 清单最多 64 KiB、100 项。
+
+在 Linux、WSL 或 macOS 中可以先预览文件，再导入。
+
+```sh
+dap sync --stdin --dry-run < profiles.toml
+dap sync --stdin < profiles.toml
+```
+
+在 PowerShell 中可将剪贴板内容传入程序。第一行确保传给外部命令的中文使用 UTF-8。
+
+```powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+Get-Clipboard -Raw | dap sync --stdin --dry-run
+Get-Clipboard -Raw | dap sync --stdin
+```
 
 ## 自定义 profile
 
@@ -118,6 +146,7 @@ dap undo --busid 1-1
 | Enter | 将明确选过的 profile 应用到选中的主机 |
 | U | 撤销选中主机在本次连接中的最近一次写入 |
 | S | 在后台同步共享清单，下载时仍可浏览当前列表。演示模式禁用 |
+| P | 打开粘贴导入页。演示模式只更新临时清单 |
 | R | 立即重新检测设备和配置文件 |
 | Q / Esc | 退出 |
 
@@ -142,8 +171,9 @@ dap --demo-multi set central --busid 1-2 --expect 1af12ab4 --expect-rate 500K --
 - `State.Devices` 每项包含 `Vid`、`Pid`、`Serial`、`BusId`、`Drive`、`Mode`、`ProfileMatches`、`Address`、`Rate`、`Ready`、`Issue`、`UndoAddress`、`UndoRate`。`ProfileMatches` 数组替代旧版 `ProfileId`，每项包含 `Source`、`Id` 和 `Index`，无匹配时为 `[]`。`UndoAddress` 为 `null` 时不可撤销，有地址但 `UndoRate` 为 `null` 时只撤销地址。
 - `set` 和 `undo` 的 `Changed` 表示是否实际写入。`Changed=true` 时请提示操作者卸载配置盘、重新插拔并核对目标。`RadioVerified` 始终为 `false`。
 - Linux 和 WSL 2 仅在 `State.Devices` 中列出已挂载配置盘，未挂载的设备信息见 `State.Warning`。`mount` 和 `unmount` 的 `Changed` 表示挂载状态是否改变。
-- `dap config --json` 返回主配置 `Path`、各目录及用途 `Paths`、`Subscription`、`CacheSource`、`SyncedAt`、`LocalCount`、`SharedCount`。`Changed` 表示是否创建或迁移了文件。
-- `dap sync --json` 返回 `Source`、`Changes` 和 `DryRun`。`Changed` 表示实际更新了共享清单内容或来源，预览时恒为 `false`。配置、同步和挂载命令的 `State` 为 `null`。
+- `dap config --json` 返回主配置 `Path`、各目录及用途 `Paths`、`Subscription`、`CacheSource`、`UpdateMethod`、`SyncedAt`、`LocalCount`、`SharedCount`。`Changed` 表示是否创建或迁移了文件。
+- `UpdateMethod` 区分 `github` 和 `manual`，`SyncedAt` 保存最近一次成功更新的 UTC 时间。没有更新记录时两者均为 `null`。`dap status --json` 的 `State` 也包含这两项。
+- `dap sync --json` 成功时返回 `Source`、`UpdateMethod`、`Changes` 和 `DryRun`。`Changed` 表示共享清单内容或订阅源有变更且已保存，预览时恒为 `false`。遇到网络错误时返回 `IssueUrl` 和 `Hint`。配置、同步和挂载命令的 `State` 为 `null`。
 
 | 退出码 | 含义 |
 | --- | --- |

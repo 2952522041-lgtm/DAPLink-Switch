@@ -1,8 +1,42 @@
 use super::{clean, Options};
 use crate::profiles::{sync, Source, Store};
-use anyhow::Result;
+use anyhow::{ensure, Context, Result};
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::{
+    io::{self, IsTerminal, Read},
+    path::{Path, PathBuf},
+};
+
+fn import_stdin(home: &Path, preview: bool) -> Result<sync::Report> {
+    let input = io::stdin();
+    ensure!(
+        !input.is_terminal(),
+        "请使用管道或文件重定向，如 dap sync --stdin < profiles.toml。直接粘贴请运行 dap tui 并按 P。"
+    );
+    let store = Store::new(home);
+    let source = store.subscription(false)?;
+    let mut bytes = Vec::new();
+    input
+        .lock()
+        .take(sync::MAX_INPUT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .context("无法读取标准输入。")?;
+    let text = std::str::from_utf8(&bytes).context("请提供 UTF-8 编码的共享清单。")?;
+    sync::import(&store, source, text, preview)
+}
+
+fn import_hint(preview: bool) -> String {
+    let flag = if preview { " --dry-run" } else { "" };
+    let mut hint = format!(
+        "请打开链接，复制「共享 Profile」下的完整 TOML 代码块。导入会替换整个共享清单。\n\
+         从文件读取可用 dap sync --stdin{flag} < profiles.toml\n\
+         PowerShell 7 可用 Get-Clipboard -Raw | dap sync --stdin{flag}"
+    );
+    if !preview {
+        hint.push_str("\n也可运行 dap tui，按 P 后粘贴。");
+    }
+    hint
+}
 
 fn json_paths(paths: &[(PathBuf, &str)]) -> Vec<serde_json::Value> {
     paths
@@ -63,6 +97,7 @@ impl Options {
                 json!({
                     "Ok":true, "Changed":changed, "Path":store.config, "Paths":json_paths(&paths),
                     "Subscription":catalog.subscription, "CacheSource":catalog.origin, "SyncedAt":catalog.synced_at,
+                    "UpdateMethod":catalog.update_method,
                     "LocalCount":local, "SharedCount":shared, "RadioVerified":false, "State":null
                 })
             );
@@ -74,10 +109,13 @@ impl Options {
             };
             println!("\n订阅源    {}（{label}）", catalog.subscription);
             if let Some(origin) = catalog.origin {
-                println!("缓存来源  {origin}");
+                println!("缓存订阅  {origin}");
+            }
+            if let Some(method) = catalog.update_method {
+                println!("更新方式  {}", method.label());
             }
             println!(
-                "上次同步  {}",
+                "更新时间  {}",
                 catalog.synced_at.as_deref().unwrap_or("尚未同步")
             );
             println!("本地 {local} 项    共享 {shared} 项");
@@ -93,12 +131,38 @@ impl Options {
         } else {
             sync::Mode::Apply
         };
-        let report = sync::run(home, mode)?;
+        let result = if args.stdin {
+            import_stdin(home, args.dry_run)
+        } else {
+            sync::run(home, mode)
+        };
+        let report = match result {
+            Ok(report) => report,
+            Err(err) => {
+                let Some(failure) = err.downcast_ref::<sync::Unavailable>() else {
+                    return Err(err);
+                };
+                let url = failure.subscription.url();
+                let hint = import_hint(args.dry_run);
+                if self.json {
+                    println!(
+                        "{}",
+                        json!({"Ok":false, "Message":format!("{err:#}"),
+                        "IssueUrl":url, "Hint":hint, "DryRun":args.dry_run, "State":null})
+                    );
+                } else {
+                    super::print_error(&format!("{err:#}"));
+                    eprintln!("{url}\n{hint}");
+                }
+                return Ok(2);
+            }
+        };
         if self.json {
             println!(
                 "{}",
                 json!({"Ok":true,"Changed":report.changed,"Message":report.message,
-                "Source":report.source,"Changes":report.changes,"DryRun":args.dry_run,
+                "Source":report.source,"UpdateMethod":report.update_method,
+                "Changes":report.changes,"DryRun":args.dry_run,
                 "RadioVerified":false,"State":null})
             );
         } else {

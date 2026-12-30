@@ -44,6 +44,9 @@ impl Device {
 #[serde(rename_all = "PascalCase")]
 pub struct State {
     pub profiles: Vec<Profile>,
+    #[serde(skip)]
+    pub subscription: Option<profiles::Subscription>,
+    pub update_method: Option<profiles::UpdateMethod>,
     pub synced_at: Option<String>,
     pub devices: Vec<Device>,
     pub warning: String,
@@ -162,6 +165,8 @@ impl Engine<'_> {
         match Store::new(&self.home).load() {
             Ok(catalog) => State {
                 profiles: catalog.profiles,
+                subscription: Some(catalog.subscription),
+                update_method: catalog.update_method,
                 synced_at: catalog.synced_at,
                 ..State::default()
             },

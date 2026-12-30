@@ -47,7 +47,10 @@ pub(super) struct Output {
 
 #[derive(Args, Default)]
 pub(super) struct SyncArgs {
-    /// 获取并预览变更，不修改本地文件
+    /// 从管道或文件重定向读取 UTF-8 TOML 或 Issue 正文，离线导入完整共享清单
+    #[arg(long, conflicts_with = "rollback")]
+    pub stdin: bool,
+    /// 预览变更，不修改本地文件
     #[arg(long, conflicts_with = "rollback")]
     pub dry_run: bool,
     /// 离线恢复上一版共享配置
@@ -103,7 +106,10 @@ pub(super) enum Command {
     Status(Query),
     /// 查看各目录、配置文件、订阅源和同步状态，首次创建模板
     Config(Output),
-    /// 从 GitHub Issue 同步共享 profile，不写入探针
+    /// 从 GitHub Issue 同步或离线导入共享 profile，不写入探针
+    #[command(
+        after_help = "导入会替换整个共享清单。用 dap sync --stdin --dry-run < profiles.toml 预览。\n在终端粘贴请运行 dap tui 并按 P。"
+    )]
     Sync(SyncArgs),
     /// 按 profile ID 切换，例如 dap set shared/central
     #[command(
@@ -119,7 +125,7 @@ pub(super) enum Command {
     Undo(WriteArgs),
     /// 终端界面，Tab 换主机，↑↓ 预览，Enter 应用
     #[command(
-        after_help = "未连接主机时也可浏览 profile。S 同步共享配置，R 立即刷新本地列表和设备。\n首次仅有一台时自动选中，断开后按 Tab 重新选择。U 撤销，Q 或 Esc 退出。"
+        after_help = "未连接主机时也可浏览 profile。S 同步，P 粘贴导入，R 刷新本地列表和设备。\n首次仅有一台时自动选中，断开后按 Tab 重新选择。U 撤销，Q 或 Esc 退出。"
     )]
     Tui(Interactive),
     /// 挂载 Linux / WSL 2 配置盘

@@ -5,7 +5,7 @@ pub mod sync;
 use crate::config;
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-pub use storage::Store;
+pub use storage::{Store, Subscription, UpdateMethod};
 
 pub const EMPTY: &str = "暂无 profile。请运行 dap sync 或编辑 profiles/local.toml。";
 pub const DEMO: &str = include_str!("profiles/demo.toml");

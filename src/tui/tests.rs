@@ -306,6 +306,8 @@ fn only_explicit_sync_starts_a_single_download_and_demo_stays_offline() -> Resul
     screen.key(KeyCode::Char('S'), &tx)?;
     assert!(matches!(rx.try_recv(), Ok(Request::Sync)));
     screen.key(KeyCode::Char('s'), &tx)?;
+    screen.key(KeyCode::Char('p'), &tx)?;
+    assert!(screen.paste.is_none());
     assert!(rx.try_recv().is_err());
     assert!(screen.syncing);
     screen.receive(Update {
@@ -314,6 +316,7 @@ fn only_explicit_sync_starts_a_single_download_and_demo_stays_offline() -> Resul
         synced: Some(Err(anyhow::anyhow!("offline"))),
     });
     assert!(!screen.syncing);
+    assert!(screen.paste.is_none());
     assert!(screen.notice.unwrap().is_err());
     let mut demo = Screen {
         demo: true,
@@ -321,6 +324,85 @@ fn only_explicit_sync_starts_a_single_download_and_demo_stays_offline() -> Resul
     };
     demo.key(KeyCode::Char('s'), &tx)?;
     assert!(!demo.syncing && rx.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn download_failure_keeps_the_attempted_subscription_and_captures_all_input() -> Result<()> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let mut screen = Screen::default();
+    let source = profiles::Subscription {
+        repo: "team/test".into(),
+        issue: 42,
+    };
+    let failure = sync::Unavailable {
+        subscription: source.clone(),
+        reason: "匿名请求已限流".into(),
+    };
+    screen.receive(Update {
+        state: Default::default(),
+        result: None,
+        synced: Some(Err(failure.into())),
+    });
+    let page = screen.paste.as_ref().unwrap();
+    assert!(page.problem.as_ref().unwrap().contains("已限流"));
+    assert_eq!(page.source.url(), "https://github.com/team/test/issues/42");
+    let key = |code| Event::Key(event::KeyEvent::from(code));
+    for c in "qQusrpJ".chars() {
+        assert!(!screen.event(key(KeyCode::Char(c)), &tx)?);
+    }
+    screen.event(key(KeyCode::Enter), &tx)?;
+    screen.event(key(KeyCode::Tab), &tx)?;
+    assert!(rx.try_recv().is_err());
+    // A background refresh must not dismiss the page or change its source.
+    screen.receive(Update {
+        state: crate::engine::State {
+            subscription: Some(Default::default()),
+            ..Default::default()
+        },
+        result: None,
+        synced: None,
+    });
+    screen.event(key(KeyCode::F(2)), &tx)?;
+    let Request::Import {
+        source: actual,
+        text,
+    } = rx.try_recv()?
+    else {
+        panic!("unexpected device request");
+    };
+    assert_eq!(actual, source);
+    assert_eq!(text, "qQusrpJ\r\t");
+    screen.event(Event::Paste("second".into()), &tx)?;
+    assert!(rx.try_recv().is_err());
+    screen.receive(Update {
+        state: Default::default(),
+        result: None,
+        synced: Some(Err(anyhow::anyhow!("格式有误"))),
+    });
+    assert!(!screen.event(key(KeyCode::Esc), &tx)?);
+    assert!(screen.paste.is_none());
+    screen.event(Event::Paste("q\rus".into()), &tx)?;
+    assert!(rx.try_recv().is_err());
+    assert!(screen.event(key(KeyCode::Char('q')), &tx)?);
+    Ok(())
+}
+
+#[test]
+fn oversized_paste_cannot_import_a_valid_prefix_or_suffix() -> Result<()> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let mut page = paste::Page::new(Default::default(), None);
+    page.stage = paste::Stage::Waiting("x".repeat(sync::MAX_INPUT));
+    for c in "超限".chars() {
+        page.handle(Event::Key(KeyCode::Char(c).into()), &tx)?;
+    }
+    assert!(matches!(page.stage, paste::Stage::TooLong));
+    page.handle(Event::Key(KeyCode::F(2).into()), &tx)?;
+    page.handle(Event::Paste("x".repeat(sync::MAX_INPUT + 1)), &tx)?;
+    assert!(rx.try_recv().is_err());
+    assert!(page.problem.as_ref().unwrap().contains("1 MiB"));
+    page.handle(Event::Paste(custom("12345678")), &tx)?;
+    assert!(matches!(rx.try_recv(), Ok(Request::Import { .. })));
     Ok(())
 }
 

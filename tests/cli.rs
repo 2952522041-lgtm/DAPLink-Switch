@@ -1,5 +1,6 @@
-//! Only local configuration and argument validation run outside demo mode.
+//! Real profile files stay in temporary homes. Device operations use demo mode.
 use serde_json::Value;
+use std::io::Write;
 use std::process::{Command, Stdio};
 
 fn cli(args: &[&str], code: i32) -> Value {
@@ -62,6 +63,8 @@ fn help_matches_each_command() {
     assert!(!help(&["tui", "-h"]).contains("--json"));
     let config = help(&["config", "--help"]);
     assert!(config.contains("--json") && !config.contains("--demo") && !config.contains("--vid"));
+    let sync = help(&["sync", "--help"]);
+    assert!(sync.contains("--stdin") && !sync.contains("--paste"));
 }
 
 #[test]
@@ -390,6 +393,8 @@ fn sync_flags_json_and_demo_are_isolated() {
     std::fs::write(root.join("config.toml"), "[sync]\nissue=0").unwrap();
     for args in [
         &["sync", "--dry-run", "--rollback"][..],
+        &["sync", "--stdin", "--rollback"],
+        &["sync", "--paste"],
         &["--demo", "sync"],
         &["sync", "--demo"],
         &["sync", "--busid", "1-1"],
@@ -418,4 +423,103 @@ fn sync_flags_json_and_demo_are_isolated() {
         "[sync]\nissue=0"
     );
     assert!(!root.join("profiles").exists());
+}
+
+fn offline(home: &std::path::Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_dap"));
+    cmd.env(if cfg!(windows) { "USERPROFILE" } else { "HOME" }, home)
+        .env("ALL_PROXY", "http://127.0.0.1:0")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy");
+    cmd
+}
+
+#[test]
+fn failed_download_exits_with_the_configured_browser_link_and_pipe_instructions() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join(".daplink-switch");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(
+        root.join("config.toml"),
+        "[sync]\nrepo='team/probes'\nissue=77",
+    )
+    .unwrap();
+    let url = "https://github.com/team/probes/issues/77";
+    let plain = offline(temp.path()).arg("sync").output().unwrap();
+    assert_eq!(plain.status.code(), Some(2));
+    assert!(plain.stdout.is_empty());
+    let err = String::from_utf8(plain.stderr).unwrap();
+    for fragment in [url, "复制", "TOML", "dap sync --stdin", "dap tui", "按 P"] {
+        assert!(err.contains(fragment), "{err}");
+    }
+    let out = offline(temp.path())
+        .args(["sync", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stderr.is_empty());
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["Ok"], false);
+    assert_eq!(reply["IssueUrl"], url);
+    assert!(reply["Hint"]
+        .as_str()
+        .unwrap()
+        .contains("dap sync --stdin --dry-run"));
+    assert!(!root.join("profiles").exists());
+}
+
+#[test]
+fn stdin_accepts_markdown_and_toml_offline_and_never_publishes_invalid_input() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join(".daplink-switch");
+    let run = |args: &[&str], input: &[u8], code| {
+        let mut child = offline(temp.path())
+            .args(args)
+            .arg("--json")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        assert!(out.stderr.is_empty());
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let demo = include_str!("../src/profiles/demo.toml");
+    let body = format!("\u{feff}# 共享 Profile\n\n```TOML\n{demo}```\n\n```sh\ndap sync\n```")
+        .replace('\n', "\r\n");
+    let preview = run(&["sync", "--stdin", "--dry-run"], body.as_bytes(), 0);
+    assert_eq!(preview["DryRun"], true);
+    assert_eq!(preview["Changed"], false);
+    assert!(!root.exists());
+    let import = &["sync", "--stdin"];
+    let reply = run(import, body.as_bytes(), 0);
+    assert_eq!(reply["Changed"], true);
+    assert_eq!(reply["UpdateMethod"], "manual");
+    assert_eq!(reply["Changes"], preview["Changes"]);
+    assert_eq!(reply["Changes"].as_array().unwrap().len(), 3);
+    let config = run(&["config"], b"", 0);
+    assert_eq!(config["CacheSource"], "trident-rm/DAPLink-Switch#1");
+    assert_eq!(config["UpdateMethod"], "manual");
+    assert!(config["SyncedAt"].is_string());
+    assert_eq!(config["SharedCount"], 3);
+    let path = root.join("profiles/shared.toml");
+    let original = std::fs::read(&path).unwrap();
+    for bad in [&b""[..], b"\xff\xfe", b"profiles=[]", b"```toml\nbroken"] {
+        let error = run(import, bad, 2);
+        assert_eq!(error["Ok"], false);
+        assert!(error.get("IssueUrl").is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+    let twice = demo.repeat(2);
+    assert_eq!(run(import, twice.as_bytes(), 0)["Changed"], true);
+    assert_eq!(run(&["config"], b"", 0)["SharedCount"], 6);
+    assert_eq!(
+        run(&["sync", "--rollback"], b"", 0)["UpdateMethod"],
+        "manual"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert!(!root.join("backups").exists());
 }

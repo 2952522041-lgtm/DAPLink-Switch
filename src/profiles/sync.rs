@@ -1,14 +1,15 @@
 //! Manual, one-way synchronization. Download first, lock only for the local commit.
 mod github;
 
-use super::{
-    parse,
-    storage::{Snapshot, Subscription},
-    Profile, Source, Store,
-};
+use super::{parse, storage::Snapshot, Profile, Source, Store, Subscription, UpdateMethod};
 use crate::files;
 use anyhow::{ensure, Context, Result};
 use std::{fs, path::Path};
+
+pub use github::Unavailable;
+
+// Limit the surrounding Markdown independently of the 64 KiB profile list.
+pub const MAX_INPUT: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -21,6 +22,7 @@ pub enum Mode {
 pub struct Report {
     pub message: String,
     pub source: String,
+    pub update_method: UpdateMethod,
     pub changed: bool,
     pub changes: Vec<String>,
 }
@@ -29,13 +31,14 @@ pub fn run(home: &Path, mode: Mode) -> Result<Report> {
     run_with(&Store::new(home), mode, github::get)
 }
 
-pub struct Download {
+pub struct Candidate {
     source: Subscription,
+    method: UpdateMethod,
     payload: String,
     entries: Vec<Profile>,
 }
 
-pub fn download(home: &Path) -> Result<Download> {
+pub fn download(home: &Path) -> Result<Candidate> {
     fetch_issue(&Store::new(home), github::get)
 }
 
@@ -53,26 +56,40 @@ fn run_with(
 fn fetch_issue(
     store: &Store,
     fetch: impl FnOnce(&Subscription) -> Result<Vec<u8>>,
-) -> Result<Download> {
+) -> Result<Candidate> {
     let source = store.subscription(false)?;
-    let bytes = fetch(&source).with_context(|| format!("无法获取 {source}"))?;
-    let payload = github::payload(&bytes)?;
-    let entries = parse(payload.as_bytes(), Source::Shared).context("共享 profile 校验失败。")?;
-    ensure!(!entries.is_empty(), "共享清单为空，已取消同步。");
+    let bytes = fetch(&source)?;
+    validate(source, UpdateMethod::Github, github::payload(&bytes)?)
+}
 
-    Ok(Download {
+pub fn import(store: &Store, source: Subscription, text: &str, preview: bool) -> Result<Report> {
+    ensure!(text.len() <= MAX_INPUT, "导入内容超过 1 MiB。");
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let payload = github::toml_block(&text)?.unwrap_or(text);
+    let candidate = validate(source, UpdateMethod::Manual, payload)?;
+    apply(store, candidate, preview)
+}
+
+fn validate(source: Subscription, method: UpdateMethod, payload: String) -> Result<Candidate> {
+    let entries = parse(payload.as_bytes(), Source::Shared).context("共享 profile 校验失败。")?;
+    ensure!(!entries.is_empty(), "共享清单为空，已取消更新。");
+
+    Ok(Candidate {
         source,
+        method,
         payload,
         entries,
     })
 }
 
-pub fn apply(store: &Store, download: Download, preview: bool) -> Result<Report> {
-    let Download {
+pub fn apply(store: &Store, candidate: Candidate, preview: bool) -> Result<Report> {
+    let Candidate {
         source,
+        method,
         payload,
         entries,
-    } = download;
+    } = candidate;
     if !preview {
         store.subscription(true)?;
     }
@@ -100,7 +117,7 @@ pub fn apply(store: &Store, download: Download, preview: bool) -> Result<Report>
     }
 
     if !preview {
-        let raw = Snapshot::encode(&source, &payload);
+        let raw = Snapshot::encode(&source, method, &payload);
         if !switched && changed {
             files::replace(&store.backup, &current.raw).context("无法备份上一版共享配置。")?;
         }
@@ -109,7 +126,12 @@ pub fn apply(store: &Store, download: Download, preview: bool) -> Result<Report>
             fs::remove_file(&store.backup).context("新来源已生效，无法移除旧来源备份。")?;
         }
     }
-    let action = if preview { "预览" } else { "同步完成" };
+    let action = match (method, preview) {
+        (UpdateMethod::Github, true) => "预览",
+        (UpdateMethod::Github, false) => "同步完成",
+        (UpdateMethod::Manual, true) => "手动导入预览",
+        (UpdateMethod::Manual, false) => "手动导入完成",
+    };
     let summary = if changed {
         format!("{} 项变更", changes.len())
     } else {
@@ -121,6 +143,7 @@ pub fn apply(store: &Store, download: Download, preview: bool) -> Result<Report>
             entries.len()
         ),
         source: origin,
+        update_method: method,
         changed: changed && !preview,
         changes,
     })
@@ -132,6 +155,7 @@ fn rollback(store: &Store) -> Result<Report> {
     let current = Snapshot::read(&store.shared)?;
     let previous = Snapshot::read(&store.backup)?;
     let origin = previous.origin.context("没有可回滚的共享配置。")?;
+    let update_method = previous.update_method.context("缺少备份的更新方式。")?;
     ensure!(
         !previous.entries.is_empty()
             && current
@@ -149,6 +173,7 @@ fn rollback(store: &Store) -> Result<Report> {
             previous.entries.len()
         ),
         source: origin,
+        update_method,
         changed: true,
         changes,
     })

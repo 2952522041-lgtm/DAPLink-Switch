@@ -2,7 +2,7 @@
 //! on the same worker. Commands carry the exact device and profile shown.
 use crate::{
     engine::{Action, Device, Engine, State},
-    profiles::{sync, Store},
+    profiles::{sync, Store, Subscription},
     usb::Filter,
 };
 use anyhow::Result;
@@ -14,13 +14,14 @@ use std::{
 pub(super) enum Request {
     Refresh,
     Sync,
+    Import { source: Subscription, text: String },
     Change(Box<(Device, Action)>),
 }
 
 pub(super) struct Update {
     pub state: State,
     pub result: Option<Result<String>>,
-    pub synced: Option<Result<String>>,
+    pub synced: Option<Result<sync::Report>>,
 }
 
 pub(super) fn scan(engine: &Engine, filter: &Filter) -> State {
@@ -69,7 +70,9 @@ pub(super) fn run(
     }
     let mut request = Request::Refresh;
     let mut download = None;
+    let store = Store::new(&engine.home);
     loop {
+        let mut synced = None;
         let result = match request {
             Request::Refresh => None,
             Request::Sync => {
@@ -81,22 +84,23 @@ pub(super) fn run(
                 }
                 None
             }
+            Request::Import { source, text } => {
+                synced = Some(sync::import(&store, source, &text, false));
+                None
+            }
             Request::Change(pair) => Some(change(&engine, filter, *pair)),
         };
-        let synced = if result.is_none() && download.as_ref().is_some_and(|job| job.is_finished()) {
+        if result.is_none()
+            && synced.is_none()
+            && download.as_ref().is_some_and(|job| job.is_finished())
+        {
             let response = download
                 .take()
                 .unwrap()
                 .join()
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("下载任务异常退出。")));
-            Some(
-                response
-                    .and_then(|data| sync::apply(&Store::new(&engine.home), data, false))
-                    .map(|report| report.message),
-            )
-        } else {
-            None
-        };
+            synced = Some(response.and_then(|data| sync::apply(&store, data, false)));
+        }
         let state = scan(&engine, filter);
         if updates
             .send(Update {

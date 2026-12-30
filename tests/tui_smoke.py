@@ -1,5 +1,6 @@
 """Exercise the real terminal on Linux/macOS using only simulated probes."""
 
+import json
 import os
 import select
 import subprocess
@@ -46,6 +47,43 @@ def terminal(exe: Path, *args: str):
 
 
 def main(exe: Path) -> None:
+    # Even with a real terminal connected, CLI import must never wait for input.
+    master, slave = os.openpty()
+    try:
+        cli = subprocess.run(
+            [exe, "sync", "--stdin", "--json"],
+            stdin=slave,
+            capture_output=True,
+            timeout=5,
+        )
+        assert cli.returncode == 2 and not cli.stderr
+        assert "管道" in json.loads(cli.stdout)["Message"]
+    finally:
+        os.close(master)
+        os.close(slave)
+
+    with terminal(exe, "--demo", "tui") as expect:
+        expect("Bus 1-1")
+        expect("1af12ab4 2M → 375f0497 2M", b"j")
+        expect("https://github.com/trident-rm/DAPLink-Switch/issues/1", b"p")
+        expect("导入失败，请重新粘贴", b"\x1b[200~q\rus\r\x1b[201~")
+        entry = (
+            '# qQuUrRsSpP\n[[profiles]]\nid="manual"\nname="粘贴测试"\n'
+            'address="01234567"\nrate="keep"\n'
+        ).encode()
+        expect("手动导入完成", b"\x1b[200~" + entry + b"\x1b[201~")
+        expect("粘贴测试", b"\r")
+        expect("请先用 ↑↓", b"\r")
+
+        # Terminals without bracketed paste deliver newlines and shortcuts as keys.
+        expect("等待粘贴", b"P")
+        expect("按 F2 导入", entry.replace(b"01234567", b"11112222"))
+        expect("手动导入完成", b"\x1bOQ")
+        expect("11112222", b"\r")
+        expect("等待粘贴", b"p")
+        expect("按 F2 导入", b"q\ru\rs\r")
+        expect("1af12ab4 2M", b"\x1b")
+
     with terminal(exe, "--demo", "tui", "--busid", "1-9") as expect:
         expect("筛选条件匹配 0 台")
         expect("[central]", b"j")
