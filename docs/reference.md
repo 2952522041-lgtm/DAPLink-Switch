@@ -178,7 +178,7 @@ dap --demo-multi set central --busid 1-2 --expect 1af12ab4 --expect-rate 500K --
 - `State.Devices` 每项包含 `Vid`、`Pid`、`Serial`、`BusId`、`Drive`、`Mode`、`ProfileMatches`、`Address`、`Rate`、`Ready`、`Issue`、`UndoMode`、`UndoAddress`、`UndoRate`。`ProfileMatches` 数组替代旧版 `ProfileId`，每项包含 `Source`、`Id` 和 `Index`。无匹配或模式为 `usb`、`slave` 时返回 `[]`。
 - `UndoMode` 和 `UndoAddress` 给出撤销后恢复的模式和地址。两者为 `null` 时不可撤销。可撤销但 `UndoRate` 为 `null` 时保留当前速率。
 - `set` 和 `undo` 的 `Changed` 表示是否实际写入，包括只改模式。实机写入成功时 `Message` 包含插拔提示，请提醒操作者按平台要求卸载或弹出配置盘、重新插拔并核对目标。`RadioVerified` 始终为 `false`。
-- Linux 和 WSL 2 仅在 `State.Devices` 中列出已挂载配置盘，未挂载的设备信息见 `State.Warning`。`mount` 和 `unmount` 的 `Changed` 表示挂载状态是否改变。
+- Linux 和 WSL 2 仅在 `State.Devices` 中列出已挂载配置盘，未挂载的设备信息见 `State.Warning`。`mount` 和 `unmount` 成功时，复用已有挂载返回 `Changed=false`，新挂载、卸载或清理残留返回 `Changed=true`。若残留已清理但重新挂载失败，退出码为 `2`，`Message` 会说明已完成的清理和失败原因。
 - `dap config --json` 返回主配置 `Path`、各目录及用途 `Paths`、`Subscription`、`CacheSource`、`UpdateMethod`、`SyncedAt`、`LocalCount`、`SharedCount`。`Changed` 表示是否创建或迁移了文件。
 - `UpdateMethod` 区分 `github` 和 `manual`，`SyncedAt` 保存最近一次成功更新的 UTC 时间。没有更新记录时两者均为 `null`。`dap status --json` 的 `State` 也包含这两项。
 - `dap sync --json` 成功时返回 `Source`、`UpdateMethod`、`Changes` 和 `DryRun`。`Changed` 表示共享清单内容或订阅源有变更且已保存，预览时恒为 `false`。遇到网络错误时返回 `IssueUrl` 和 `Hint`。配置、同步和挂载命令的 `State` 为 `null`。
@@ -218,11 +218,11 @@ usbipd list
 
 以下命令在 Linux 终端执行。使用便携包时将 `dap` 换成 `./dap`。请以普通用户运行，避免将预设和备份写到 root 的用户目录。
 
-1. 用 `dap status` 查看设备。若已挂载，直接使用。若尚未挂载，运行 `dap mount`。查询、TUI 刷新和切换都不会自动挂载或提权。
+1. 用 `dap status` 查看设备。若已挂载，直接使用。若尚未挂载，运行 `dap mount`。查询、TUI、切换和撤销都不会自动挂载、卸载或提权。
 2. 用 `dap status` 核对烧录器主机。TUI 已打开时可以在另一个终端挂载，等待自动检测或按 R 刷新。停止调试、烧录和串口通信后再切换。
 3. 看到「已写入并校验」后运行 `dap unmount`，成功后手动重新插拔烧录器主机。由桌面环境或其他工具挂载的盘，使用原工具卸载。卸载失败时检查是否有进程正在使用配置盘。
 
-`mount` 和 `unmount` 使用[同一组筛选条件](#设备识别与筛选)，候选范围包含已挂载和未挂载的配置盘。以下用 `1-2` 举例，请替换为本机的实际 Bus ID。
+`mount` 和 `unmount` 使用[同一组筛选条件](#设备识别与筛选)。以下用 `1-2` 举例，请替换为本机的实际 Bus ID。
 
 ```sh
 dap mount --busid 1-2
@@ -231,7 +231,14 @@ dap set central --busid 1-2
 dap unmount --busid 1-2
 ```
 
-挂载命令要求唯一的整盘或分区。专用挂载点是 `/run/daplink-switch-<UID>-<VID>-<PID>-<序列号>-<Bus ID>`。挂载后重新核对 USB 身份、`README.TXT` 标识和 `CONF.TXT`。校验失败会尝试卸载刚挂载的盘。无法确认挂载点归属时停止，请人工检查。`dap unmount` 仅处理当前用户在专用位置挂载的匹配设备。
+`dap mount` 要求唯一在线的整盘或分区。专用挂载点是 `/run/daplink-switch-<UID>-<VID>-<PID>-<序列号>-<Bus ID>`。新建挂载后，程序核对 USB 身份、`README.TXT` 标识、`CONF.TXT` 和读写状态，校验通过才在本机登记。校验或登记失败时，程序会尝试卸载刚挂载的盘并报错。已正常挂载的盘可以复用，旧版挂载不会补登记，在线时仍可用 `dap unmount` 卸载专用挂载点。
+
+**意外拔出后清理残留**
+
+- 同一台烧录器主机重新接回原位置后，运行 `dap mount`。若上次挂载仍占用目标位置，程序会先尝试清理，再重新核对设备并挂载。没有唯一在线目标时不会清理。用 `dap mount --no-auto-unmount` 可仅对本次跳过清理，遇到冲突就停止。
+- 设备已拔走或换了 USB 口时，可以运行 `dap unmount`。它会一起筛选在线设备和当前用户的专用挂载点。匹配多项时会列出 Bus ID，可用 `dap unmount --busid 1-2` 指定原位置。若同一设备已接回原位置但尚未重新挂载，这条命令只清理旧挂载。
+- 只有本次系统启动中由新版 `dap` 登记的整卷 FAT 挂载才可清理。用户、USB 身份、挂载点、挂载 ID 和块设备号必须与登记一致，且系统中已找不到旧块设备号。缺少登记、设备号被复用或无法核对时，请按提示人工检查。只读或读配置失败不会触发清理。
+- 清理只使用普通卸载。盘忙、权限不足或挂载记录变化时会停止并报告原因。清理残留无法补救拔出前尚未写完的数据，正常操作仍请先卸载再拔出。
 
 **故障排查**
 
@@ -244,5 +251,6 @@ dap unmount --busid 1-2
 - `~/.daplink-switch/config.toml` 保存订阅设置。升级时，旧版手写清单自动备份到同目录的 `config.toml.bak` 并迁入 `profiles/local.toml`。若目标或备份已存在，程序会保留文件并提示手动迁移。
 - `~/.daplink-switch/profiles/local.toml` 保存本地 profile，`shared.toml` 保存共享缓存，`profiles/backups/shared.toml` 仅保留上一个可回滚版本。
 - `~/.daplink-switch/backups/<VID>-<PID>-<序列号>-<Bus ID>/` 保存写入前的原始 `CONF.TXT`。文件名包含备份顺序、连接标记和操作前后的配置。
+- Linux 和 WSL 2 的 `~/.daplink-switch/mounts/` 保存当前用户的专用挂载登记。`dap unmount` 成功卸载或 `dap mount` 清理残留后会移除对应登记。
 
 Windows、各 WSL 发行版和其他系统使用各自的用户目录。卸载程序会保留这些文件。

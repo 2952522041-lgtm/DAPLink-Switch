@@ -128,10 +128,16 @@ pub(super) enum Command {
         after_help = "未连接烧录器主机时也可浏览 profile。S 同步，P 粘贴导入，R 刷新本地列表和设备。\n只有一台时自动选中，多台时按 Tab 选择。应用时切到 master。U 撤销，Q 或 Esc 退出。"
     )]
     Tui(Interactive),
-    /// 挂载 Linux / WSL 2 配置盘
+    /// 挂载 Linux / WSL 2 配置盘，必要时先清理目标位置已登记的失效挂载
     #[cfg(target_os = "linux")]
-    Mount(MountArgs),
-    /// 卸载由 dap 挂载的 Linux / WSL 2 配置盘
+    Mount {
+        /// 本次跳过残留清理，挂载点冲突时停止
+        #[arg(long)]
+        no_auto_unmount: bool,
+        #[command(flatten)]
+        args: MountArgs,
+    },
+    /// 卸载 dap 的专用配置盘，或清理设备拔出后已登记的残留挂载
     #[cfg(target_os = "linux")]
     Unmount(MountArgs),
     #[command(hide = true)]
@@ -187,7 +193,7 @@ impl Cli {
             ),
             Command::Tui(t) => (Some(&mut t.filter), Some(&t.demos), None),
             #[cfg(target_os = "linux")]
-            Command::Mount(m) | Command::Unmount(m) => {
+            Command::Mount { args: m, .. } | Command::Unmount(m) => {
                 (Some(&mut m.filter), None, Some(m.output.json))
             }
             Command::Config(output) => (None, None, Some(output.json)),
@@ -216,4 +222,31 @@ impl Cli {
         };
         Ok((opts, command))
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn auto_unmount_opt_out_is_local_to_mount() -> Result<()> {
+    for disabled in [false, true] {
+        let mut argv = vec!["--busid", "1-1", "mount", "--serial", "0123ABCD", "--json"];
+        if disabled {
+            argv.push("--no-auto-unmount");
+        }
+        let (opts, command) = Cli::try_parse_from(argv)?.resolve()?;
+        let Command::Mount {
+            no_auto_unmount,
+            args,
+        } = command
+        else {
+            panic!("expected mount");
+        };
+        assert!(opts.json);
+        assert_eq!(args.filter.bus_id.as_deref(), Some("1-1"));
+        assert_eq!(args.filter.serial.as_deref(), Some("0123ABCD"));
+        assert_eq!(no_auto_unmount, disabled);
+    }
+    for command in ["unmount", "set", "undo", "tui", "status"] {
+        assert!(Cli::try_parse_from([command, "--no-auto-unmount"]).is_err());
+    }
+    Ok(())
 }

@@ -11,7 +11,7 @@
 ## 安装
 
 > [!NOTE]
-> 本文介绍当前源码。已发布的 v3.1.0 尚未包含单台重连自动选中和三种模式下的配置写入。要试用这些功能，请按方法三安装。WSL 2 使用 Linux 版，先[转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)。各平台共用同一种 [TOML 配置格式](docs/reference.md#自定义-profile)。
+> 本文介绍当前源码。已发布的 v3.1.0 尚未包含单台重连自动选中、三种模式下的配置写入和 Linux 残留挂载清理。要试用这些功能，请按方法三安装。WSL 2 使用 Linux 版，先[转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)。各平台共用同一种 [TOML 配置格式](docs/reference.md#自定义-profile)。
 
 **从 v3.0.x 升级**时，请先运行 `dap sync` 获取团队配置。使用 JSON 的脚本需将 `BuiltIn` 改为读取 `Source`，将 `ProfileId` 改为读取 `ProfileMatches` 数组。详见[脚本迁移说明](docs/profile-sync.md#脚本与-json)。
 
@@ -67,7 +67,7 @@ WSL 2 只需安装 Linux 版。先在 Windows 用 `usbipd` [转发 USB 设备](d
 2. 停止调试、烧录和串口通信，运行 `dap tui` 选择目标。
 3. 确认写入成功后，退出界面。用 `dap unmount` 卸载由 `dap` 挂载的盘，其他挂载点用原工具卸载。卸载成功后再手动重新插拔烧录器主机。
 
-重新插拔后，在 WSL 中使用前需重新转发。多支探针和挂载权限问题见[配置盘挂载说明](docs/reference.md#linux-和-wsl-2-挂载配置盘)。
+重新插拔后，在 WSL 中使用前需重新转发。若意外拔出留下旧挂载，下次 `dap mount` 会尝试清理挡住本次挂载、且由新版 `dap` 登记过的残留。用 `dap mount --no-auto-unmount` 可跳过本次清理。设备已离线时也可用 `dap unmount` 清理，详见[配置盘挂载说明](docs/reference.md#linux-和-wsl-2-挂载配置盘)。
 
 ## 应用 profile
 

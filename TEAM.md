@@ -45,7 +45,7 @@ uv run --no-project python -B -m unittest discover -s tests
 
 核对每台烧录器主机的模式、地址和速率。分别从 `usb` 和 `slave` 应用相同地址和速率的 profile，确认只将模式改为 `master`。在同一次连接中撤销并检查原模式。确认每次实际写入后都显示插拔提示，切换设备时提示随之切换，刷新时保留，重新插拔后清除。最后核对无线目标。
 
-Linux 挂载测试使用临时的 sysfs、挂载表和模拟命令，不会调用 `sudo`。按[配置盘挂载说明](docs/reference.md#linux-和-wsl-2-挂载配置盘)做实机验收时，检查以下场景。
+Linux 挂载测试使用临时的 sysfs、挂载表、本机登记和模拟命令，不会调用 `sudo`。用模拟测试覆盖意外拔出、原位置重连、换口、设备号复用、跳过自动清理和失败回滚。按[配置盘挂载说明](docs/reference.md#linux-和-wsl-2-挂载配置盘)做实机验收时，检查以下场景。
 
 - 未挂载时，`dap status --json` 只给出提示。在另一个终端运行 `dap mount`，检查 TUI 能否自动发现已挂载设备。
 - 多支探针用 `--busid`、`--serial` 等条件唯一选择挂载对象。重复挂载应复用现有盘。由其他工具挂载的盘不可由 `dap unmount` 卸载。
@@ -59,7 +59,7 @@ Linux 挂载测试使用临时的 sysfs、挂载表和模拟命令，不会调�
 | `src/profiles/` | 本地配置迁移、共享清单获取、缓存与回滚、离线演示数据 |
 | `src/usb.rs` | USB 身份、设备筛选和备份目录命名 |
 | `src/windows.rs` | Windows 配置盘与烧录器主机的 USB 身份识别、写入互斥 |
-| `src/linux.rs`、`src/linux/mount.rs` | Linux 与 WSL 2 的 USB 身份识别、配置盘挂载和卸载 |
+| `src/linux.rs`、`src/linux/mount.rs`、`src/linux/mount/record.rs` | Linux 与 WSL 2 的 USB 身份识别、配置盘挂载、登记、卸载和残留清理 |
 | `src/macos.rs` | macOS 挂载盘识别和 IOKit |
 | `src/cli/args.rs`、`src/cli.rs` | clap 参数解析、命令行与 JSON 输出 |
 | `src/tui.rs`、`src/tui/` | 终端事件、后台检测和写入、逐台预览和渲染 |

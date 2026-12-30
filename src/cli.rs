@@ -1,6 +1,8 @@
 mod args;
 mod settings;
 
+#[cfg(target_os = "linux")]
+use crate::linux::mount::{self, Request};
 use crate::{
     engine::{Action, Demo, Engine, Host, Outcome, State, REPLUG},
     profiles,
@@ -89,16 +91,23 @@ impl Options {
             Command::Sync(args) => self.sync(&e.home, args),
             Command::Tui(target) => crate::tui::run(e.home, host, &target.filter),
             #[cfg(target_os = "linux")]
-            Command::Mount(ref m) | Command::Unmount(ref m) => {
-                use crate::linux::mount::{change, Action};
-                let action = if matches!(command, Command::Mount(_)) {
-                    Action::Mount
-                } else {
-                    Action::Unmount
-                };
-                let _lock = crate::files::session_lock(&e.home)?;
-                self.report(change(action, &m.filter, self.json)?, None)
-            }
+            Command::Mount {
+                no_auto_unmount,
+                args,
+            } => self.report(
+                mount::change(
+                    &e.home,
+                    &args.filter,
+                    self.json,
+                    Request::Mount { no_auto_unmount },
+                )?,
+                None,
+            ),
+            #[cfg(target_os = "linux")]
+            Command::Unmount(args) => self.report(
+                mount::change(&e.home, &args.filter, self.json, Request::Unmount)?,
+                None,
+            ),
             Command::Status(query) => {
                 let state = e.query(&query.filter)?;
                 if !self.json {
