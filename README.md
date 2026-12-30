@@ -11,7 +11,9 @@
 ## 安装
 
 > [!NOTE]
-> 本文介绍当前源码。v3.0.1 及更早的发行包没有共享同步功能，运行 `dap sync --help` 可检查支持情况。WSL 2 使用 Linux 版，先[转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)。各平台共用同一种 [TOML 配置格式](docs/reference.md#自定义-profile)。
+> 本文适用于 v3.1.0。安装后运行 `dap --version` 核对版本。WSL 2 使用 Linux 版，先[转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)。各平台共用同一种 [TOML 配置格式](docs/reference.md#自定义-profile)。
+
+**从 v3.0.x 升级**时，请先运行 `dap sync` 获取团队配置。使用 JSON 的脚本需将 `BuiltIn` 改为读取 `Source`，将 `ProfileId` 改为读取 `ProfileMatches` 数组。详见[脚本迁移说明](docs/profile-sync.md#脚本与-json)。
 
 ### 方法一
 
@@ -19,10 +21,10 @@
 
 ### 方法二
 
-也可以用 Cargo 按版本安装。以下命令固定到已发布的 v3.0.1。如需试用当前的同步功能，使用方法三。
+也可以用 Cargo 安装指定版本。
 
 ```sh
-cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v3.0.1 --locked --config net.git-fetch-with-cli=true
+cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v3.1.0 --locked --config net.git-fetch-with-cli=true
 ```
 
 ### 方法三

@@ -137,7 +137,7 @@ TUI 用方向键明确选择一行后，按 Enter 才应用。刷新或同步改
 
 两项不兼容的接口变更需要同步更新调用方。
 
-| v3.0.1 | 新接口 |
+| v3.0.1 | v3.1.0 |
 | --- | --- |
 | `State.Profiles[].BuiltIn` | 删除该字段，改用 `Source`，正式环境取 `local` 或 `shared` |
 | `State.Devices[].ProfileId` | 删除该字段，改用 `ProfileMatches` 数组。无匹配时返回 `[]` |
