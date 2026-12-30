@@ -33,18 +33,6 @@ impl Profile {
     pub fn fixed_rate(&self) -> Option<&str> {
         (self.rate != "keep").then_some(&self.rate)
     }
-    pub fn label(&self) -> String {
-        let rate = self.fixed_rate().unwrap_or("保持原速率");
-        let description = if self.description.is_empty() {
-            String::new()
-        } else {
-            format!("  ·  {}", self.description)
-        };
-        format!(
-            "{}  [{}]  {}  {rate}{description}",
-            self.name, self.id, self.address
-        )
-    }
 }
 
 pub fn defaults() -> Vec<Profile> {

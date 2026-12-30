@@ -59,16 +59,15 @@ def package(tag: str, commit: str, artifacts: Path, output: Path) -> None:
     checksums = []
     for platform in PLATFORMS:
         windows = platform == "windows-x64"
-        binaries = ("dap.exe", "DAPLinkSwitch.exe") if windows else ("dap",)
+        binary = "dap.exe" if windows else "dap"
         files = common.copy()
         files["README.md"] = template.format(
             tag=tag, platform=platform, command=r".\dap.exe" if windows else "./dap"
         )
-        for name in binaries:
-            path = artifacts / platform / name
-            files[name] = path.read_bytes()
-            if not files[name]:
-                raise ValueError(f"Empty binary: {path}")
+        path = artifacts / platform / binary
+        files[binary] = path.read_bytes()
+        if not files[binary]:
+            raise ValueError(f"Empty binary: {path}")
 
         stem = f"daplink-switch-{platform}"
         archive = output / f"{stem}.zip"
@@ -77,7 +76,7 @@ def package(tag: str, commit: str, artifacts: Path, output: Path) -> None:
                 entry = ZipInfo(f"{stem}-{tag[1:]}/{name}", timestamp)
                 # GitHub artifacts lose the original executable bits.
                 entry.create_system = 3
-                entry.external_attr = (0o100755 if name in binaries else 0o100644) << 16
+                entry.external_attr = (0o100755 if name == binary else 0o100644) << 16
                 zip_file.writestr(entry, data, compress_type=ZIP_DEFLATED)
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         checksums.append(f"{digest}  {archive.name}\n")

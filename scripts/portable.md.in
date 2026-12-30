@@ -13,7 +13,7 @@
 
 切换前停止调试、烧录和串口通信。**切换或撤销后，看到「已写入并校验」再手动重新插拔电脑端的 DAPLink。** Linux、WSL 2 和 macOS 先卸载或弹出配置盘。烧录前请核对实际连接的板卡。
 
-- Windows 可双击 `DAPLinkSwitch.exe` 打开桌面版。两个 Windows 程序均未签名。
+- Windows 可双击 `dap.exe` 进入终端界面。程序未签名。
 - WSL 2 使用 Linux 包，先按[转发说明](docs/reference.md#wsl-2-转发-usb-设备)用 `usbipd` 转发 USB 设备，无需另装 Windows 版。
 - Linux 和 WSL 2 中若配置盘尚未挂载，运行 `./dap mount`。切换完成后用 `./dap unmount` 卸载专用挂载点。其他位置的盘用原工具卸载。
 - macOS 通用版支持 Apple 芯片和 Intel，使用临时签名，未经 Apple 公证。

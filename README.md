@@ -15,7 +15,7 @@
 
 ### 方法一
 
-从 [Release](https://github.com/trident-rm/DAPLink-Switch/releases/latest) 下载对应平台的 ZIP，按同页的 `SHA256SUMS.txt` 核对文件后完整解压。Windows 可双击 `DAPLinkSwitch.exe`，终端用 `dap.exe`。Linux、WSL 2 和 macOS 在解压目录运行 `./dap tui`。
+从 [Release](https://github.com/trident-rm/DAPLink-Switch/releases/latest) 下载对应平台的 ZIP，按同页的 `SHA256SUMS.txt` 核对文件后完整解压。Windows 可双击 `dap.exe` 进入终端界面，或在 PowerShell 中运行 `.\dap.exe tui`。Linux、WSL 2 和 macOS 在解压目录运行 `./dap tui`。
 
 ### 方法二
 
@@ -62,7 +62,7 @@ WSL 2 只需安装 Linux 版。先在 Windows 用 `usbipd` [转发 USB 设备](d
 
 ### 多台设备分别选择
 
-运行 `dap tui`，按 Tab 选择设备，↑↓ 选择 profile，Enter 只应用到当前设备。再次按 Tab 可操作另一台，每台设备有自己的选择光标。Windows 窗口中先点「选择主机」，再点目标。想先试用可运行 `dap tui --demo-multi`，不会访问 USB。
+运行 `dap tui`，按 Tab 选择设备，↑↓ 选择 profile，Enter 只应用到当前设备。再次按 Tab 可操作另一台，每台设备有自己的选择光标。想先试用可运行 `dap tui --demo-multi`，不会访问 USB。
 
 命令行使用 `dap status` 显示的本机 Bus ID。以下示例分别给两台设备应用不同的 profile，请替换为实际位置。
 
@@ -96,7 +96,6 @@ rate = "500K"
 | 命令                   | 功能                                                |
 | ---------------------- | --------------------------------------------------- |
 | `dap` 或 `dap tui`     | 打开终端界面                                        |
-| `dap gui`              | 打开图形界面，Windows 也可双击 `dap.exe`            |
 | `dap tui --demo-multi` | 用两台模拟主机离线练习                              |
 | `dap list`             | 查看设备与全部 profile                              |
 | `dap config`           | 显示 TOML 配置文件路径                              |
@@ -105,15 +104,6 @@ rate = "500K"
 | `dap status --json`    | 输出设备状态，供脚本或 Agent 读取                   |
 
 **终端快捷键**　<kbd>Tab</kbd> 换主机　<kbd>↑</kbd> <kbd>↓</kbd> 选择　<kbd>Enter</kbd> 应用　<kbd>U</kbd> 撤销　<kbd>R</kbd> 刷新　<kbd>Q</kbd> 退出
-
-<details>
-<summary>Windows 界面预览（布局示意）</summary>
-
-<p align="center">
-  <img src="docs/windows-demo.png" width="360" alt="Windows 离线演示，当前配置为 Trident，可切换到 Central 或 Tele">
-</p>
-
-</details>
 
 ---
 

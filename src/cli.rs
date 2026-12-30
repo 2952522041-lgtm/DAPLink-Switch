@@ -1,21 +1,17 @@
 mod args;
 
 use crate::{
-    engine::{Action, Demo, Device, Engine, Host, Outcome, State},
+    engine::{Action, Demo, Engine, Host, Outcome, State},
     profiles,
-    usb::Filter,
 };
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 pub use args::Cli;
 use args::{Command, Options};
 use clap::{
     builder::styling::{AnsiColor, Style},
     CommandFactory,
 };
-use std::{
-    io::{self, Write},
-    path::PathBuf,
-};
+use std::path::PathBuf;
 
 const ACCENT: Style = AnsiColor::Cyan.on_default();
 const HEADING: Style = ACCENT.bold();
@@ -76,10 +72,6 @@ impl Options {
     }
 
     fn execute(&self, command: Command, home: PathBuf, host: &(dyn Host + Sync)) -> Result<u8> {
-        #[cfg(windows)]
-        if let Command::Gui(target) = command {
-            return crate::desktop::run(home, host, target.filter, self.demo);
-        }
         let e = &Engine { home, host };
         match command {
             Command::Version => {
@@ -117,21 +109,6 @@ impl Options {
                 }
                 self.report(Outcome::note(""), Some(&state))
             }
-            Command::Menu(ref target) | Command::Gui(ref target) => {
-                let filter = &target.filter;
-                let gui = matches!(command, Command::Gui(_));
-                let state = e.state()?.select(filter)?;
-                if !gui {
-                    show(e, &state);
-                }
-                let Some(d) = select_device(&state, true, gui)? else {
-                    return Ok(0);
-                };
-                let Some(action) = self.pick(&state, d, gui)? else {
-                    return Ok(0);
-                };
-                self.switch(e, filter, d, action)
-            }
             Command::Set { id, args } => self.write(e, args, Some(id)),
             Command::Undo(args) => self.write(e, args, None),
         }
@@ -140,7 +117,17 @@ impl Options {
     fn write(&self, e: &Engine, args: args::WriteArgs, id: Option<String>) -> Result<u8> {
         let filter = &args.query.filter;
         let state = e.state()?.select(filter)?;
-        let d = select_device(&state, false, false)?.context("未选择主机。")?;
+        let d = match state.devices.as_slice() {
+            [] => anyhow::bail!(
+                "未检测到 Horco V208 主机，请检查 USB 和配置盘。{}",
+                state.warning
+            ),
+            [only] => only,
+            _ => anyhow::bail!(
+                "发现多支探针，请先用 dap status 核对，再用 --busid、--serial 等条件指定一台。"
+            ),
+        };
+        ensure!(d.ready, "{}", d.issue);
         if let Some(expected) = args.expect {
             ensure!(
                 d.address == expected,
@@ -163,10 +150,6 @@ impl Options {
         } else {
             Action::Undo
         };
-        self.switch(e, filter, d, action)
-    }
-
-    fn switch(&self, e: &Engine, filter: &Filter, d: &Device, action: Action) -> Result<u8> {
         #[cfg(windows)]
         let _gate = if !self.demo {
             Some(crate::windows::lock()?)
@@ -187,102 +170,6 @@ impl Options {
         };
         self.report(reply, updated.as_ref())
     }
-
-    fn pick(&self, state: &State, d: &Device, gui: bool) -> Result<Option<Action>> {
-        let prompt = format!(
-            "{} · {}",
-            clean(&d.label()),
-            if self.demo {
-                "离线演示"
-            } else {
-                "请先停止调试，写入后手动重新插拔主机"
-            }
-        );
-        if gui {
-            let mut items = state
-                .profiles
-                .iter()
-                .map(|p| {
-                    let marker = if d.profile_id.as_ref() == Some(&p.id) {
-                        "当前  "
-                    } else {
-                        ""
-                    };
-                    format!("{marker}{}", p.label())
-                })
-                .collect::<Vec<_>>();
-            if let Some(undo) = d.undo_label() {
-                items.push(format!("撤销至  {undo}"));
-            }
-            ensure!(!items.is_empty(), "{}", state.warning);
-            let Some(i) = crate::picker::choose(&prompt, &items)? else {
-                return Ok(None);
-            };
-            return Ok(Some(match state.profiles.get(i) {
-                Some(p) => Action::Set(p.clone()),
-                None => Action::Undo,
-            }));
-        }
-        anstream::println!("\n{HEADING}已选主机{HEADING:#}  {prompt}");
-        if let Some(undo) = d.undo_label() {
-            anstream::println!("  {ACCENT}:undo{ACCENT:#}  撤销至 {undo}");
-        }
-        let id = ask("输入 profile ID，回车退出")?;
-        match id.as_str() {
-            "" => Ok(None),
-            ":undo" => Ok(Some(Action::Undo)),
-            _ => Ok(Some(Action::Set(
-                profiles::choose(&state.profiles, &id)?.clone(),
-            ))),
-        }
-    }
-}
-
-fn ask(prompt: &str) -> Result<String> {
-    anstream::print!("{HEADING}{prompt} >{HEADING:#} ");
-    io::stdout().flush()?;
-    let mut s = String::new();
-    io::stdin().read_line(&mut s)?;
-    Ok(s.trim().to_string())
-}
-
-fn select_device(state: &State, menu: bool, gui: bool) -> Result<Option<&Device>> {
-    ensure!(
-        !state.devices.is_empty(),
-        "未检测到 Horco V208 主机，请检查 USB 和配置盘。{}",
-        state.warning
-    );
-    let d = if state.devices.len() == 1 {
-        &state.devices[0]
-    } else {
-        ensure!(
-            menu,
-            "发现多支探针，请先用 dap status 核对，再用 --busid、--serial 等条件指定一台。"
-        );
-        let index = if gui {
-            let items = state
-                .devices
-                .iter()
-                .map(|d| clean(&d.label()))
-                .collect::<Vec<_>>();
-            let Some(index) = crate::picker::choose("选择主机", &items)? else {
-                return Ok(None);
-            };
-            index
-        } else {
-            let input = ask("选择主机编号，回车退出")?;
-            if input.is_empty() {
-                return Ok(None);
-            }
-            input
-                .parse::<usize>()?
-                .checked_sub(1)
-                .context("编号从 1 开始。")?
-        };
-        state.devices.get(index).context("主机编号不存在。")?
-    };
-    ensure!(d.ready, "{}", d.issue);
-    Ok(Some(d))
 }
 
 fn show(e: &Engine, state: &State) {

@@ -31,13 +31,6 @@ pub struct Device {
 }
 
 impl Device {
-    pub fn label(&self) -> String {
-        let id = self.profile_id.as_deref().unwrap_or("未匹配");
-        format!(
-            "{}  {}  {id}  {}  {}",
-            self.usb, self.drive, self.address, self.rate
-        )
-    }
     pub fn undo_label(&self) -> Option<String> {
         Some(format!(
             "{}  {}",

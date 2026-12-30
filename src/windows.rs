@@ -24,7 +24,7 @@ use windows_sys::{
     },
 };
 
-pub fn wide(s: &str) -> Vec<u16> {
+fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 fn text(v: &[u16]) -> String {
@@ -48,7 +48,7 @@ impl Drop for Info {
     }
 }
 
-// Serialize physical writes across desktop and command-line processes.
+// Serialize physical writes across processes.
 pub struct Guard(Handle);
 impl Drop for Guard {
     fn drop(&mut self) {

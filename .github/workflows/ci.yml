@@ -46,20 +46,10 @@ jobs:
       - run: cargo test --locked
       - run: cargo run --release --locked -- --demo set central --json
       - run: cargo run --release --locked -- --demo-multi set trident --busid 1-2 --expect-rate 500K --json
-      - name: Build the standalone desktop app
-        if: runner.os == 'Windows'
-        run: cargo build --release --locked --features desktop --target-dir dist/desktop
-      - name: Test the desktop app with a simulated probe
-        if: runner.os == 'Windows'
-        run: |
-          Copy-Item dist/desktop/release/dap.exe target/release/DAPLinkSwitch.exe
-          ./tests/windows-launch.ps1 -Path target/release/DAPLinkSwitch.exe
-      - name: Pass the tested Windows binaries to the release workflow
+      - name: Pass the tested Windows binary to the release workflow
         if: runner.os == 'Windows' && github.ref_type == 'tag'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-x64
-          path: |
-            target/release/dap.exe
-            target/release/DAPLinkSwitch.exe
+          path: target/release/dap.exe
           if-no-files-found: error

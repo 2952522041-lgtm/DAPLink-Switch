@@ -25,7 +25,7 @@ class ReleaseTests(unittest.TestCase):
 class PackageTests(unittest.TestCase):
     def setUp(self):
         self.binaries = {
-            "windows-x64": {"dap.exe": b"cli", "DAPLinkSwitch.exe": b"desktop"},
+            "windows-x64": {"dap.exe": b"cli"},
             "linux-x64": {"dap": b"x64"},
             "linux-arm64": {"dap": b"arm64"},
             "macos-universal": {"dap": b"universal"},

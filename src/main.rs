@@ -1,12 +1,7 @@
-#![cfg_attr(all(windows, feature = "desktop"), windows_subsystem = "windows")]
-
 mod cli;
 mod config;
-#[cfg(windows)]
-mod desktop;
 mod engine;
 mod files;
-mod picker;
 mod profiles;
 mod tui;
 mod usb;
@@ -77,25 +72,16 @@ fn print_clap(error: clap::Error, args: &[OsString], json: bool) -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    #[cfg(windows)]
-    let args = desktop::launch_args(args);
     let json = args.iter().any(|s| s == "--json");
     let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
         Err(error) => return print_clap(error, &args, json),
     };
     set_color(cli.color);
-    #[cfg(windows)]
-    let show_error = cli.is_gui() && !json;
     match cli.run() {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
             let msg = format!("{e:#}");
-            #[cfg(windows)]
-            if show_error {
-                desktop::startup_error(&msg);
-                return ExitCode::from(2);
-            }
             if json {
                 json_error(&msg);
             } else {

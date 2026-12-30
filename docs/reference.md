@@ -11,7 +11,7 @@
 | 选项 | 效果 |
 | --- | --- |
 | `--color auto` | 默认按终端能力着色，管道和重定向默认输出纯文本。设置非空环境变量 `NO_COLOR` 可关闭自动着色 |
-| `--color never` | 关闭帮助、状态、菜单、TUI 和错误提示的颜色 |
+| `--color never` | 关闭帮助、状态、TUI 和错误提示的颜色 |
 | `--color always` | 强制着色，例如 `dap --demo-multi status --color always` |
 
 `--json` 的结果和错误始终为纯 JSON。`dap config` 输出的路径始终不带颜色。
@@ -48,7 +48,7 @@ rate = "125K"
 
 内置 `trident`、`central`、`tele` 只读，均为 `2M`。包含内置项最多 100 项，配置文件上限 64 KiB。每个地址和速率的组合只能出现一次。设备状态先匹配地址和速率均相同的项，其次匹配同地址的 `keep`。例如设备的实读值为 `0123abcd` 和 `125K` 时，上例匹配 `bench-slow`。此时应用 `bench` 不会写入，仍显示 `bench-slow`。
 
-保存后运行 `dap list`，或在 TUI 按 R、Windows 窗口点「重新检测」。修改文件、刷新和连接设备均不会自动写入。TOML 解析或校验失败时，暂停应用所有 profile，仍能查询设备和撤销。请按错误提示修复配置并刷新。
+保存后运行 `dap list`，或在 TUI 按 R 刷新。修改文件、刷新和连接设备均不会自动写入。TOML 解析或校验失败时，暂停应用所有 profile，仍能查询设备和撤销。请按错误提示修复配置并刷新。
 
 ## 设备识别与筛选
 
@@ -87,8 +87,6 @@ dap undo --busid 1-1
 | 入口 | 操作 |
 | --- | --- |
 | `dap tui` | Tab 换主机，↑↓ 或 `j` / `k` 选择 profile，Enter 应用，U 撤销，R 刷新，Q / Esc 退出。每台主机有独立的选择光标 |
-| `dap menu` | 多台时先选主机编号，再输入 profile ID 或 `:undo`，留空回车退出 |
-| `dap gui` | Windows 点「选择主机」后点内置项，或在「更多操作」中选自定义项。macOS 系统列表和 Linux / WSL 2 的 Zenity 先选主机再选目标 |
 
 TUI 最小尺寸为 40 列 × 13 行。`--demo` 模拟一台主机，`--demo-multi` 模拟两台序列号相同、USB 位置不同的主机。每次启动使用新的临时配置和内置项，退出后清除。使用 `dap tui --demo-multi` 可以在同一会话中试用分别切换和撤销。
 

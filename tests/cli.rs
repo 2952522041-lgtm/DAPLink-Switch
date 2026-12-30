@@ -1,6 +1,5 @@
 //! Only local configuration and argument validation run outside demo mode.
 use serde_json::Value;
-use std::io::Write;
 use std::process::{Command, Stdio};
 
 fn cli(args: &[&str], code: i32) -> Value {
@@ -257,7 +256,6 @@ fn reject_invalid_inputs_and_stale_values() {
         &["set", "bbbbbbbb"],
         &["add", "custom", "0123abcd"],
         &["remove", "tele"],
-        &["menu"],
         &["mount"],
         &["unmount"],
         &["--native"],
@@ -275,24 +273,14 @@ fn reject_invalid_inputs_and_stale_values() {
 }
 
 #[test]
-fn selecting_and_cancelling_in_terminal() {
-    for (answer, expected) in [("\n", false), ("central\n", true)] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_dap"))
-            .args(["--demo", "menu"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
+fn tui_is_the_only_interactive_command() {
+    for command in ["gui", "menu"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_dap"))
+            .args(["--demo", command, "--help"])
+            .output()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(answer.as_bytes())
-            .unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert!(output.status.success());
-        let text = String::from_utf8(output.stdout).unwrap();
-        assert_eq!(text.contains("已写入并校验 375f0497"), expected);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains(command));
     }
 }
 

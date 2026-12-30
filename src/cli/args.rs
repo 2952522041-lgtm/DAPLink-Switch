@@ -105,10 +105,6 @@ pub(super) enum Command {
     Undo(WriteArgs),
     /// 终端界面，Tab 换主机，↑↓ 选择，Enter 应用
     Tui(Interactive),
-    /// 单次文本菜单，回车取消
-    Menu(Interactive),
-    /// 图形选择器
-    Gui(Interactive),
     /// 挂载 Linux / WSL 2 配置盘
     #[cfg(target_os = "linux")]
     Mount(MountArgs),
@@ -136,11 +132,6 @@ pub(super) struct Options {
 }
 
 impl Cli {
-    #[cfg(windows)]
-    pub fn is_gui(&self) -> bool {
-        matches!(self.command, Some(Command::Gui(_)))
-    }
-
     pub(super) fn resolve(self) -> Result<(Options, Command)> {
         let before = self.before;
         let json = before.query.output.json;
@@ -171,9 +162,7 @@ impl Cli {
                 Some(&query.demos),
                 Some(query.output.json),
             ),
-            Command::Tui(t) | Command::Menu(t) | Command::Gui(t) => {
-                (Some(&mut t.filter), Some(&t.demos), None)
-            }
+            Command::Tui(t) => (Some(&mut t.filter), Some(&t.demos), None),
             #[cfg(target_os = "linux")]
             Command::Mount(m) | Command::Unmount(m) => {
                 (Some(&mut m.filter), None, Some(m.output.json))
