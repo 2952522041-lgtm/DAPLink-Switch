@@ -175,7 +175,7 @@ fn mode_only_preview_and_replug_banner_fit_even_without_color() -> anyhow::Resul
     }
     screen
         .view
-        .finish_write(screen.view.device().unwrap().port.clone(), true);
+        .finish_write(screen.view.device().unwrap().port.clone(), true, true);
     screen.notice = Some(Ok("已写入并校验".into()));
     for width in 38..=116 {
         let lines = layout(&screen, "Linux", width, 13);
@@ -190,6 +190,17 @@ fn mode_only_preview_and_replug_banner_fit_even_without_color() -> anyhow::Resul
     let lines = layout(&screen, "Linux", 38, 13);
     assert!(lines.iter().any(|l| l.text.contains("请勿拔出")));
     assert!(!lines.iter().any(|l| l.text.contains("手动重新插拔")));
+    let port = screen.view.device().unwrap().port.clone();
+    screen.view.finish_write(port.clone(), false, false);
+    assert!(
+        screen.view.needs_replug(),
+        "no-op cannot clear a pending change"
+    );
+    screen.view.finish_write(port, true, false);
+    assert!(
+        !screen.view.needs_replug(),
+        "confirmed hot change clears the warning"
+    );
     Ok(())
 }
 
@@ -206,7 +217,7 @@ fn primary_shortcut_tracks_device_selection_preview_and_undo() -> anyhow::Result
     screen.writing = false;
     screen
         .view
-        .finish_write(screen.view.device().unwrap().port.clone(), false);
+        .finish_write(screen.view.device().unwrap().port.clone(), false, false);
     let undo = &mut screen.view.state.devices[0].undo;
     undo.mode = Some("slave".into());
     undo.address = Some("0123abcd".into());

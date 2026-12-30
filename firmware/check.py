@@ -36,9 +36,10 @@ class Core:
         self.syms = manifest[str(chip)]
         self.rom = (folder / ("V208_IAP_APP.bin" if self.fs else "V305_APP.bin")).read_bytes()
         self.u = uc.Uc(uc.UC_ARCH_RISCV, uc.UC_MODE_RISCV32)
+        self.irq = 0x88
         self.u.mem_map(0, 0x20000, uc.UC_PROT_READ | uc.UC_PROT_EXEC)
         self.u.mem_write(0, self.rom)
-        for a, size in ((0x20000000, 0x10000), (0x40000000, 0x30000),
+        for a, size in ((0x1ffff000, 0x1000), (0x20000000, 0x10000), (0x40000000, 0x30000),
                         (0x50000000, 0x1000), (0xe000e000, 0x2000)):
             self.u.mem_map(a, size, uc.UC_PROT_READ | uc.UC_PROT_WRITE)
         self.u.mem_write(0x20000000, self.rom[0x15d44:0x15e1c] if self.fs
@@ -57,6 +58,13 @@ class Core:
         self.w(self.conf, 0x13002)
         self.w(self.conf+4, OLD)
         if self.fs:
+            # Startup has allocated newlib's random state before the main loop.
+            self.w(0x200000bc, 0x20007000)
+            self.w(0x20007038, 0x20007080)
+            # Peripheral base pointers set by the vendor library at 0x125aa.
+            for a, v in [(0x20006244, 0x40024300), (0x2000627c, 0x40024200),
+                         (0x200062d0, 0x40025000), (0x20006248, 0x40024100)]:
+                self.w(a, v)
             self.w(self.conf+20, int(hs), 1)
             self.w(0x20006288, OLD)
             self.w(0x200062b4, OLD)
@@ -118,6 +126,16 @@ class Core:
                 assert stop == -1, "unexpected reset"
                 return
             assert 0 < p < len(self.rom), hex(p)
+            ins = self.r(p)
+            if ins & 0xfff0707f in (0x80003073, 0x80002073):
+                # QingKe interrupt state CSR is not in the stock RV32 model.
+                mask = self.get(f"x{ins >> 15 & 31}")
+                rd = ins >> 7 & 31
+                if rd:
+                    self.set(f"x{rd}", self.irq)
+                self.irq = self.irq & ~mask if ins & 4096 else self.irq | mask
+                self.set("pc", p + 4)
+                continue
             if self.xw(self.r(p, 2)):
                 self.set("pc", p + 2)
             else:
@@ -174,6 +192,35 @@ class Core:
         return bytes(self.u.mem_read(start, 16))
 
 
+def spi_exchange():
+    # Run the stock message encoders and parsers, substituting memory copies
+    # only for the DMA transfer. Try both receive alignments of the V208.
+    for pad in (b"", b"\x00"):
+        radio, bridge = Core(208, True), Core(305)
+        radio.run(0x8a78, 0x8c10)
+        hello = bytes(radio.u.mem_read(0x20001e38, 21))
+        assert hello[:5] == bytes([32, 21, 1, 16, 16])
+        bridge.u.mem_write(0x200007a8, hello)
+        bridge.set('a0', len(hello))
+        bridge.set('a5', 0)
+        bridge.run(0x51ec, 0x5190)
+        assert bridge.control(frame()) == b""
+        bridge.service()
+        bridge.run(0x1642)
+        msg = pad + bytes(bridge.u.mem_read(0x20000d80, 21))
+        assert msg[len(pad)+5:] == frame()
+        radio.u.mem_write(0x20001c38, msg)
+        radio.w(0x40020000, 0x20)
+        radio.w(0x20000148, len(msg))
+        radio.w(0x2000015e, 1, 1)
+        radio.w(0x40011008, 0x1000)
+        radio.run(0xac24, 0xaccc)
+        radio.service()
+        assert radio.r(0x20002c98) == 0  # no remote DAP forwarding
+        assert radio.queued()[5] == 1
+    print("PASS: HS startup report and management over SPI framing, both DMA alignments")
+
+
 def pair():
     radio, bridge = Core(208, True), Core(305)
     assert bridge.control(frame()) is None
@@ -215,5 +262,65 @@ def restart():
     print("PASS: FS and HS USB dispatcher, version handshake, invalid/busy requests, reset order and timeout")
 
 
+def hot():
+    for rate in (0, 0x10, 0x20, 0x30):
+        radio = Core(208)
+        radio.w(radio.conf+1, rate, 1)
+        assert radio.control(frame(2, rate=rate)) == b""
+        radio.service()
+        assert radio.r(0x40024108) == NEW and radio.control()[5:8] == bytes([2, 2, rate])
+    for hs in (False, True):
+        radio, host = pair() if hs else (Core(208), None)
+        host = host or radio
+        assert host.control(frame(2, rate=0x10)) is None
+        assert host.control(frame(2)[:6] + b"\x01" + frame(2)[7:]) is None
+        assert host.control(frame(2)[:4] + b"\x01" + frame(2)[5:]) is None
+        for idx, target in enumerate([NEW, OLD, NEW]):
+            req = frame(2, target, TOKEN+idx)
+            radio.w(0x20001ba7, 2, 1)
+            radio.w(0x20001988, 24)
+            assert host.control(req) == b""
+            assert host.control()[5] == 4
+            if hs:
+                host.service()
+                radio.recv(host.queued())
+            radio.service()
+            # Includes the actual RF RX register write at 0x13196, not just
+            # the config copies. MMIO is backed by simulated memory.
+            for loc in (radio.conf+4, 0x20006288, 0x200062b4, 0x40024108):
+                assert radio.r(loc) == target, hex(loc)
+            assert radio.r(0x20001ba7, 1) == 0
+            assert radio.r(0x2000198c) == 24
+            assert radio.irq == 0x88
+            assert sorted(radio.u.mem_read(0x20001bac, 37)) == list(range(37))
+            if hs:
+                reply = radio.queued()
+                host.recv(reply[:12] + bytes(4))
+                assert host.control()[5] == 4  # stale token
+                host.recv(reply)
+            assert host.r(host.conf+4) == target
+            assert host.control() == REPLY + req[4:]
+            assert not radio.r(0xe000e048) and not host.r(0xe000e048)
+        # Exercise native RF_RX "busy" return; both sides must fall back.
+        radio.w(0x200061c0, 1)
+        assert host.control(frame(2, OLD, 0x4321)) == b""
+        if hs:
+            host.service()
+            radio.recv(host.queued())
+        radio.service()
+        if hs:
+            host.recv(radio.queued())
+        assert host.control()[5] == 1
+        radio.w(radio.clock, 120000)
+        radio.service(True)
+        if hs:
+            host.w(host.clock, 220000)
+            host.service(True)
+    print("PASS: repeated FS/HS address changes, RF registers, stale replies, RX failure fallback")
+
+
 if __name__ == "__main__":
     restart()
+    spi_exchange()
+    if version == 2:
+        hot()

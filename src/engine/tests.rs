@@ -46,7 +46,12 @@ fn activate_once_only_after_readback_and_preserve_changed_on_timeout() -> Result
         fn label(&self) -> &'static str {
             "test"
         }
-        fn activate(&self, port: &Port, expected: &[u8]) -> Result<Option<String>> {
+        fn activate(
+            &self,
+            port: &Port,
+            _previous: &config::Config,
+            expected: &[u8],
+        ) -> Result<Option<String>> {
             assert_eq!(port.bytes()?, expected);
             self.1.set(self.1.get() + 1);
             ensure!(self.1.get() == 1, "timeout");

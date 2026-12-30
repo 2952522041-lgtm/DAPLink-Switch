@@ -12,7 +12,7 @@ from elftools.elf.elffile import ELFFile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-BUILD = 1
+BUILD = 2
 DIGESTS = {
     "V208_APP.bin": "4544d2fc513b899c153d1307d9f490d44b359ba9670d613dbf1a55807dc6aad2",
     "V208_IAP_APP.bin": "0b0af149e1f3490856b700fbf2b904b5816a1338e81bd5b6c5f0205d51342e79",
@@ -147,6 +147,6 @@ def build(folder, destination):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=ROOT / "refrence" / "固件")
-    parser.add_argument("--out", type=Path, default=ROOT / "data" / "A")
+    parser.add_argument("--out", type=Path, default=ROOT / "data" / "B")
     args = parser.parse_args()
     print(build(args.input, args.out)["sha256"])

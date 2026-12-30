@@ -9,7 +9,7 @@
 #define FN(a, ret, ...) ((ret (*)(__VA_ARGS__))(a))
 #define BARRIER() __asm__ volatile("fence rw,rw" ::: "memory")
 
-enum { IDLE, RESTART, RESERVED, FAILED, BUSY };
+enum { IDLE, RESTART, HOT, FAILED, BUSY };
 enum { REQUEST = 0x3153449d, RESPONSE = 0x3253449d };
 typedef struct {
     uint32_t magic;
@@ -86,8 +86,11 @@ void init(void) {
 
 static int accept(const Message *m) {
     if (!S->ready || S->pending || S->resetting || m->magic != REQUEST ||
-        m->version != VERSION || m->op != RESTART || !m->token ||
+        m->version != VERSION || (m->op != RESTART && m->op != HOT) || !m->token ||
         m->mode < 1 || m->mode > 3 || !m->address)
+        return -1;
+    if (m->op == HOT && (m->mode != 2 || U8(CONF) != 2 || m->rate != U8(CONF + 1) ||
+                         !U32(CONF + 4) || S->status.op == FAILED))
         return -1;
     copy(&S->command, m);
     BARRIER();
@@ -148,6 +151,44 @@ static void publish(uint8_t op, uint32_t token) {
     if (HS) send(m);
 }
 
+static void drain_uart(uint32_t fifo) {
+    U32(fifo + 12) = U32(fifo + 8);
+    U32(fifo + 20) = U32(fifo + 16);
+}
+
+// Rebuild the same 32-byte RF_Config block as 0xc142..0xc18c. The two
+// address copies are consumed separately by TX/RX and link recovery.
+static int retune(uint32_t address) {
+    uint32_t params[8] = {
+        U8(CONF + 1) | (37u << 8), 240000, address, 0x131452,
+        0x593e, 0, 0, 0xfb
+    };
+    uint32_t irq;
+    // Save the QingKe interrupt enable bits while the old RF callback and
+    // DMA queues are being retired. Never change clocks or USB endpoints.
+    __asm__ volatile("csrrc %0, 0x800, %1\n fence.i" : "=r"(irq) : "r"(0x88) : "memory");
+    FN(0x13892, void, void)();
+    FN(0xfc2a, void, void *, int, unsigned)((void *)0x20001998, 0, 0x288);
+    U8(0x20000100) = 0;
+    drain_uart(0x20001980);
+    drain_uart(0x20001c20);
+    FN(0x56f2, void, void)();
+    U32(CONF + 4) = address;
+    int ok = FN(0x12c14, int, const void *)(params) == 0 &&
+             U32(0x20006288) == address && U32(0x200062b4) == address;
+    if (ok) {
+        // Mirror the native timeout recovery path (0xcc74..0xcca6).
+        FN(0x892e, void, void)();
+        U8(0x20001ba6) = 1;
+        FN(0x8e6a, void, void)();
+        ok = U8(0x20001ba6) == 2;
+        U32(0x20001be0) = NOW;
+        U32(0x20001be4) = NOW;
+    }
+    __asm__ volatile("csrs 0x800, %0" :: "r"(irq & 0x88) : "memory");
+    return ok;
+}
+
 void service(void) {
     if (!S->ready) {
         publish(IDLE, 0);
@@ -162,6 +203,14 @@ void service(void) {
     }
     if (!S->pending) return;
     BARRIER();
+    if (S->command.op == HOT && retune(S->command.address)) {
+        publish(HOT, S->command.token);
+        S->wake = 0;
+        BARRIER();
+        S->pending = 0;
+        return;
+    }
+    // On a local RF error revert to the normal full boot from verified disk.
     publish(RESTART, S->command.token);
     arm_reset();
     S->pending = 0;
@@ -195,6 +244,14 @@ void spi_in(const uint8_t *p, unsigned len, unsigned used) {
                 copy(&S->status, &reply);
                 BARRIER();
                 S->ready = 1;
+            } else if (S->pending == 2 && reply.token == S->command.token &&
+                       reply.op == HOT && S->command.op == HOT &&
+                       reply.address == S->command.address && reply.mode == 2 &&
+                       reply.rate == S->command.rate) {
+                U32(CONF + 4) = reply.address;
+                copy(&S->status, &reply);
+                BARRIER();
+                S->pending = 0;
             } else if (S->pending == 2 && reply.token == S->command.token &&
                        reply.op == RESTART) {
                 copy(&S->status, &reply);

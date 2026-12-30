@@ -254,8 +254,13 @@ fn disks() -> Result<HashMap<u32, Port>> {
 
 pub struct System;
 impl Host for System {
-    fn activate(&self, port: &Port, expected: &[u8]) -> Result<Option<String>> {
-        control::activate(port, expected)
+    fn activate(
+        &self,
+        port: &Port,
+        previous: &crate::config::Config,
+        expected: &[u8],
+    ) -> Result<Option<String>> {
+        control::activate(port, previous, expected)
     }
 
     fn label(&self) -> &'static str {

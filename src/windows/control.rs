@@ -12,8 +12,11 @@ use windows_sys::{
 };
 
 const DAP_GUID: GUID = GUID::from_u128(0xcdb3b5ad_293b_4663_aa36_1aae46463776);
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const RESTART: u8 = 1;
+const HOT: u8 = 2;
+const FAILED: u8 = 3;
+const BUSY: u8 = 4;
 type Packet = [u8; 16];
 
 struct Channel {
@@ -211,21 +214,73 @@ fn restarted(old: &Port, expected: &[u8], sent: &Packet) -> Result<String> {
     bail!("等待重启及运行配置超时。")
 }
 
-pub(super) fn activate(port: &Port, expected: &[u8]) -> Result<Option<String>> {
+fn choose_action(before: &Packet, previous: &config::Config, goal: &Packet) -> u8 {
+    // Check the actual running config as well as the file preview. A pending
+    // mode/rate change or stale file must take the full boot path.
+    if matches!(before[5], 0 | HOT)
+        && previous.mode == "master"
+        && before[6] == 2
+        && before[6..8] == goal[6..8]
+        && before[8..12] != goal[8..12]
+        && command(previous, 1).is_ok_and(|p| p[6..12] == before[6..12])
+    {
+        HOT
+    } else {
+        RESTART
+    }
+}
+
+fn confirmed(reply: &Packet, sent: &Packet) -> bool {
+    reply[5] == HOT && reply[6..] == sent[6..]
+}
+
+fn wait_hot(channel: Channel, port: &Port, expected: &[u8], sent: &Packet) -> Result<String> {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(25));
+        let status = channel.status()?;
+        if status[5] == BUSY || status[12..] != sent[12..] {
+            continue;
+        }
+        if status[5] == RESTART {
+            // The MCU armed its own fallback. Never submit another request.
+            drop(channel);
+            return restarted(port, expected, sent);
+        }
+        ensure!(confirmed(&status, sent), "热切换失败或运行地址不匹配。");
+        ensure!(current(port)?.as_ref() == Some(port), "连接已变化。");
+        check(port, expected)?;
+        return Ok("主机已热切换，运行地址一致。请核对无线目标。".into());
+    }
+    bail!("热切换未收到匹配的事务回执。")
+}
+
+pub(super) fn activate(
+    port: &Port,
+    previous: &config::Config,
+    expected: &[u8],
+) -> Result<Option<String>> {
     // Stock probes keep the manual workflow. No vendor request is sent until
     // the device descriptor identifies this exact firmware release.
     let Ok(channel) = Channel::open(port) else {
         return Ok(None);
     };
     let before = channel.status().context("读取主机状态失败。")?;
-    ensure!(before[5] == 0, "主机正在处理其他操作。");
+    ensure!(
+        matches!(before[5], 0 | HOT | FAILED),
+        "主机正在处理其他操作。"
+    );
     let token = (SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos() as u32).max(1);
     let mut packet = command(&config::parse(expected)?, token)?;
+    packet[5] = choose_action(&before, previous, &packet);
     ensure!(current(port)?.as_ref() == Some(port), "设备已变化。");
     check(port, expected)?;
     channel
         .transfer(0x41, &mut packet)
         .context("发送生效请求失败。")?;
+    if packet[5] == HOT {
+        return wait_hot(channel, port, expected, &packet).map(Some);
+    }
     drop(channel);
     restarted(port, expected, &packet).map(Some)
 }
@@ -233,6 +288,39 @@ pub(super) fn activate(port: &Port, expected: &[u8]) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_hot_switch_a_matching_running_master() {
+        let cfg =
+            config::parse(b"[base]\nmode=master\naddr=11223344\n[advance]\nrate=500K\n").unwrap();
+        let mut before = command(&cfg, 15).unwrap();
+        before[5] = 0;
+        let mut goal = command(&cfg, 16).unwrap();
+        assert_eq!(choose_action(&before, &cfg, &goal), RESTART);
+        goal[8] ^= 1;
+        assert_eq!(choose_action(&before, &cfg, &goal), HOT);
+        for index in [6, 7, 8] {
+            let mut stale = before;
+            stale[index] ^= 1;
+            assert_eq!(choose_action(&stale, &cfg, &goal), RESTART);
+        }
+        for index in [6, 7] {
+            let mut changed = goal;
+            changed[index] ^= 1;
+            assert_eq!(choose_action(&before, &cfg, &changed), RESTART);
+        }
+        before[5] = FAILED;
+        assert_eq!(choose_action(&before, &cfg, &goal), RESTART);
+        goal[5] = HOT;
+        let mut reply = goal;
+        reply[3] = b'2';
+        assert!(confirmed(&reply, &goal));
+        for index in 5..16 {
+            let mut wrong = reply;
+            wrong[index] ^= 1;
+            assert!(!confirmed(&wrong, &goal));
+        }
+    }
 
     #[test]
     fn management_frame_matches_firmware() {
