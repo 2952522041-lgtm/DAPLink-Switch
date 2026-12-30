@@ -72,9 +72,10 @@ impl Fixture {
 }
 
 fn serial(sn: &str) -> Filter {
-    let mut filter = Filter::default();
-    filter.set("--serial", sn).unwrap();
-    filter
+    Filter {
+        serial: Some(sn.into()),
+        ..Filter::default()
+    }
 }
 
 #[test]
@@ -83,10 +84,12 @@ fn same_serial_different_ports_have_separate_mounts() -> Result<()> {
     f.add("1-2", "sdb", f.dev + 1, SN)?;
     let disks = candidates(&f.sys)?;
     assert!(select(&disks, &serial(SN)).is_err());
-    let mut filter = serial(SN);
-    filter.set("--busid", "1-2")?;
-    filter.set("--vid", "faed")?;
-    filter.set("--pid", "4873")?;
+    let filter = Filter {
+        bus_id: Some("1-2".into()),
+        vid: Some("faed".into()),
+        pid: Some("4873".into()),
+        ..serial(SN)
+    };
     assert_eq!(select(&disks, &filter)?.dev, f.dev + 1);
     assert_ne!(disks[0].usb.key()?, disks[1].usb.key()?);
     Ok(())

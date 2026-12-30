@@ -42,6 +42,108 @@ fn version_includes_package_version_and_os() {
 }
 
 #[test]
+fn help_matches_each_command() {
+    let help = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_dap"))
+            .args(args)
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success() && out.stderr.is_empty());
+        assert!(!out.stdout.contains(&0x1b));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let root = help(&["--help"]);
+    assert!(root.contains("DAPLink Switch") && root.contains("--color"));
+    assert_eq!(root.contains("unmount"), cfg!(target_os = "linux"));
+    let set = help(&["set", "--help"]);
+    assert!(set.contains("<ID>") && set.contains("--expect-rate") && set.contains("--busid"));
+    assert!(help(&["help", "undo"]).contains("--expect"));
+    assert!(!help(&["status", "-h"]).contains("--expect"));
+    assert!(!help(&["tui", "-h"]).contains("--json"));
+    let config = help(&["config", "--help"]);
+    assert!(config.contains("--json") && !config.contains("--demo") && !config.contains("--vid"));
+}
+
+#[test]
+fn terminal_color_controls_apply_to_help_status_and_errors() {
+    for (args, code) in [
+        (&["--help"][..], 0),
+        (&["--demo-multi", "status"], 0),
+        (&["--demo", "set", "central"], 0),
+        (&["--demo", "set"], 2),
+        (&["--demo", "set", "missing"], 2),
+    ] {
+        for (color, styled) in [("auto", false), ("never", false), ("always", true)] {
+            let out = Command::new(env!("CARGO_BIN_EXE_dap"))
+                .env_remove("CLICOLOR_FORCE")
+                .env_remove("NO_COLOR")
+                .args(["--color", color])
+                .args(args)
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(code));
+            let bytes = if code == 0 { &out.stdout } else { &out.stderr };
+            assert!(!bytes.is_empty());
+            assert_eq!(bytes.contains(&0x1b), styled, "{args:?} {color}");
+        }
+    }
+}
+
+#[test]
+fn json_stays_plain_even_for_clap_errors_and_forced_color() {
+    for (args, code) in [
+        (&["--demo", "status"][..], 0),
+        (&["--demo", "set"], 2),
+        (&["--invalid"], 2),
+        (&["--demo", "undo"], 2),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dap"))
+            .arg("--color=always")
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code));
+        assert!(out.stderr.is_empty());
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(reply["Ok"], code == 0);
+        assert!(!reply["Message"].as_str().unwrap().contains('\x1b'));
+    }
+}
+
+#[test]
+fn options_on_both_sides_never_override_a_selector_or_precondition() {
+    let out = demo(
+        "--demo-multi",
+        &[
+            "-s0000DEAD",
+            "--expect-rate=500K",
+            "set",
+            "trident",
+            "--busid=1-2",
+        ],
+        0,
+    );
+    assert_eq!(out["State"]["Devices"][0]["BusId"], "1-2");
+    assert_eq!(out["Changed"], true);
+    for args in [
+        &["--busid=1-2", "set", "central", "--busid=1-1"][..],
+        &["-s0000DEAD", "list", "--serial=0000dead"],
+        &["--expect=00000000", "set", "tele", "--expect=1af12ab4"],
+        &["--expect-rate=1M", "set", "tele", "--expect-rate=2M"],
+        &["--demo-multi", "status"],
+        &["status", "--demo-multi"],
+        &["status", "--demo"],
+        &["--color=invalid", "status"],
+    ] {
+        assert_eq!(cli(args, 2)["Ok"], false, "{args:?}");
+    }
+    assert_eq!(cli(&["list"], 0)["Ok"], true);
+    assert_eq!(cli(&[], 0)["Ok"], true);
+}
+
+#[test]
 fn config_prints_the_path_creates_a_template_and_never_overwrites() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("测试 用户");

@@ -26,8 +26,9 @@ use linux as platform;
 compile_error!("Supported platforms: Windows, Linux/WSL, macOS.");
 
 use anyhow::{ensure, Context, Result};
-use engine::{Demo, Engine};
-use std::{env, path::PathBuf, process::ExitCode};
+use clap::{ColorChoice, Parser};
+use cli::Cli;
+use std::{env, ffi::OsString, path::PathBuf, process::ExitCode};
 
 fn data_dir() -> Result<PathBuf> {
     let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
@@ -36,55 +37,57 @@ fn data_dir() -> Result<PathBuf> {
     Ok(home.join(".daplink-switch"))
 }
 
-fn run(args: Vec<String>) -> Result<u8> {
-    if args.iter().any(|s| s == "--version" || s == "-V") || args == ["version"] {
-        println!(
-            "daplink-switch {} ({})",
-            env!("CARGO_PKG_VERSION"),
-            env::consts::OS
-        );
-        return Ok(0);
+fn json_error(message: &str) {
+    println!("{}", serde_json::json!({"Ok":false, "Message":message}));
+}
+
+fn set_color(color: ColorChoice) {
+    match color {
+        ColorChoice::Auto => anstream::ColorChoice::Auto,
+        ColorChoice::Always => anstream::ColorChoice::Always,
+        ColorChoice::Never => anstream::ColorChoice::Never,
     }
-    if args.iter().any(|s| s == "--help" || s == "-h") || args == ["help"] {
-        print!("{}", cli::HELP);
-        return Ok(0);
-    }
-    let opts = cli::Options::parse(&args)?;
-    if opts.demo {
-        let temp = tempfile::Builder::new().prefix("dap-demo-").tempdir()?;
-        let demo = if opts.multi {
-            Demo::multiple(temp.path())?
+    .write_global();
+}
+
+// Help, version and invalid invocations return before clap can construct Cli.
+// Only recover output preferences here, never a command or a device selector.
+fn print_clap(error: clap::Error, args: &[OsString], json: bool) -> ExitCode {
+    if json && error.use_stderr() {
+        json_error(error.to_string().trim_end());
+    } else {
+        let color = args.iter().enumerate().find_map(|(i, arg)| {
+            let arg = arg.to_str()?;
+            let value = if arg == "--color" {
+                args.get(i + 1)?.to_str()?
+            } else {
+                arg.strip_prefix("--color=")?
+            };
+            value.parse().ok()
+        });
+        set_color(if json {
+            ColorChoice::Never
         } else {
-            Demo::create(temp.path())?
-        };
-        #[cfg(windows)]
-        if opts.command == "gui" {
-            return desktop::run(temp.path().join("state"), &demo, opts.filter, true);
-        }
-        let e = Engine {
-            home: temp.path().join("state"),
-            host: &demo,
-        };
-        return opts.execute(&e);
+            color.unwrap_or_default()
+        });
+        let _ = error.print();
     }
-    let home = data_dir()?;
-    #[cfg(windows)]
-    if opts.command == "gui" {
-        return desktop::run(home, &platform::System, opts.filter, false);
-    }
-    let e = Engine {
-        home,
-        host: &platform::System,
-    };
-    opts.execute(&e)
+    ExitCode::from(error.exit_code() as u8)
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let args: Vec<_> = env::args_os().skip(1).collect();
     #[cfg(windows)]
-    let (args, show_error) = desktop::launch_args(args);
+    let args = desktop::launch_args(args);
     let json = args.iter().any(|s| s == "--json");
-    match run(args) {
+    let cli = match Cli::try_parse_from(&args) {
+        Ok(cli) => cli,
+        Err(error) => return print_clap(error, &args, json),
+    };
+    set_color(cli.color);
+    #[cfg(windows)]
+    let show_error = cli.is_gui() && !json;
+    match cli.run() {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
             let msg = format!("{e:#}");
@@ -94,9 +97,9 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
             if json {
-                println!("{}", serde_json::json!({"Ok":false,"Message":msg}));
+                json_error(&msg);
             } else {
-                eprintln!("DAPLink · {}", cli::clean(&msg));
+                cli::print_error(&msg);
             }
             ExitCode::from(2)
         }

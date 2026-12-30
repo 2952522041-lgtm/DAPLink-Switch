@@ -1,0 +1,206 @@
+use super::{ACCENT, HEADING};
+use crate::{config, usb::Filter};
+use anyhow::{ensure, Result};
+use clap::{builder::styling::Styles, Args, ColorChoice, Parser, Subcommand};
+use std::io::{self, IsTerminal};
+
+const STYLES: Styles = Styles::styled()
+    .header(HEADING)
+    .usage(HEADING)
+    .literal(ACCENT);
+
+#[derive(Parser)]
+#[command(
+    name = "dap", bin_name = "dap", display_name = "daplink-switch", no_binary_name = true,
+    version = format!("{} ({})", env!("CARGO_PKG_VERSION"), std::env::consts::OS),
+    about = "DAPLink Switch · Horco V208 无线主机配置切换",
+    styles = STYLES,
+    after_help = "交互终端默认打开 TUI，脚本默认查询状态。用 dap <命令> --help 查看详情。\n筛选条件须同时命中唯一设备。写入前请停止调试、烧录和串口通信。"
+)]
+pub struct Cli {
+    /// 终端颜色
+    #[arg(long, global = true, value_enum, default_value_t)]
+    pub color: ColorChoice,
+    #[command(flatten)]
+    before: WriteArgs,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Args, Default)]
+#[group(multiple = false)]
+struct DemoArgs {
+    /// 单台主机离线演示，不访问 USB
+    #[arg(long)]
+    demo: bool,
+    /// 两台同序列号主机离线演示，不访问 USB
+    #[arg(long)]
+    demo_multi: bool,
+}
+
+#[derive(Args, Default)]
+pub(super) struct Output {
+    /// 输出非交互 JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Default)]
+pub(super) struct Interactive {
+    #[command(flatten)]
+    demos: DemoArgs,
+    #[command(flatten)]
+    pub filter: Filter,
+}
+
+#[derive(Args, Default)]
+pub(super) struct Query {
+    #[command(flatten)]
+    output: Output,
+    #[command(flatten)]
+    demos: DemoArgs,
+    #[command(flatten)]
+    pub filter: Filter,
+}
+
+#[derive(Args, Default)]
+pub(super) struct WriteArgs {
+    #[command(flatten)]
+    pub query: Query,
+    /// 核对当前无线地址，8 位十六进制
+    #[arg(long, value_name = "ADDRESS", value_parser = config::address, help_heading = "写入校验（set / undo）")]
+    pub expect: Option<String>,
+    /// 核对当前无线速率
+    #[arg(long, value_name = "RATE", value_parser = config::RATES, help_heading = "写入校验（set / undo）")]
+    pub expect_rate: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Args)]
+pub(super) struct MountArgs {
+    #[command(flatten)]
+    output: Output,
+    #[command(flatten)]
+    pub filter: Filter,
+}
+
+#[derive(Subcommand)]
+pub(super) enum Command {
+    /// 查看主机、当前配置和全部 profile
+    #[command(visible_alias = "list")]
+    Status(Query),
+    /// 打印配置文件路径，首次创建带注释的 TOML 示例
+    Config(Output),
+    /// 按 profile ID 切换，例如 dap set central
+    #[command(
+        after_help = "内置 trident、central、tele 均为 2M。自定义项可用 keep 保持原速率。\n写入后请手动重新插拔主机并核对目标板。Linux 和 macOS 请先卸载配置盘。"
+    )]
+    Set {
+        /// 运行 dap list 查看可用的 profile ID
+        id: String,
+        #[command(flatten)]
+        args: WriteArgs,
+    },
+    /// 撤销该主机本次连接中的最近一次切换
+    Undo(WriteArgs),
+    /// 终端界面，Tab 换主机，↑↓ 选择，Enter 应用
+    Tui(Interactive),
+    /// 单次文本菜单，回车取消
+    Menu(Interactive),
+    /// 图形选择器
+    Gui(Interactive),
+    /// 挂载 Linux / WSL 2 配置盘
+    #[cfg(target_os = "linux")]
+    Mount(MountArgs),
+    /// 卸载由 dap 挂载的 Linux / WSL 2 配置盘
+    #[cfg(target_os = "linux")]
+    Unmount(MountArgs),
+    #[command(hide = true)]
+    Version,
+}
+
+// A global clap option can be overridden after the subcommand. Keep the two
+// sets separate until we know no selector or precondition has been repeated.
+fn merge(value: &mut Option<String>, before: Option<String>, flag: &str) -> Result<()> {
+    if before.is_some() {
+        ensure!(value.is_none(), "{flag} 请只指定一次。");
+        *value = before;
+    }
+    Ok(())
+}
+
+pub(super) struct Options {
+    pub json: bool,
+    pub demo: bool,
+    pub multi: bool,
+}
+
+impl Cli {
+    #[cfg(windows)]
+    pub fn is_gui(&self) -> bool {
+        matches!(self.command, Some(Command::Gui(_)))
+    }
+
+    pub(super) fn resolve(self) -> Result<(Options, Command)> {
+        let before = self.before;
+        let json = before.query.output.json;
+        let mut command = self.command.unwrap_or_else(|| {
+            if !json && io::stdin().is_terminal() && io::stdout().is_terminal() {
+                Command::Tui(Interactive::default())
+            } else {
+                Command::Status(Query::default())
+            }
+        });
+        if let Command::Set { args, .. } | Command::Undo(args) = &mut command {
+            merge(&mut args.expect, before.expect, "--expect")?;
+            merge(&mut args.expect_rate, before.expect_rate, "--expect-rate")?;
+        } else {
+            ensure!(
+                before.expect.is_none() && before.expect_rate.is_none(),
+                "--expect 和 --expect-rate 只能用于切换或撤销。"
+            );
+        }
+        let (filter, demos, output) = match &mut command {
+            Command::Set {
+                args: WriteArgs { query, .. },
+                ..
+            }
+            | Command::Undo(WriteArgs { query, .. })
+            | Command::Status(query) => (
+                Some(&mut query.filter),
+                Some(&query.demos),
+                Some(query.output.json),
+            ),
+            Command::Tui(t) | Command::Menu(t) | Command::Gui(t) => {
+                (Some(&mut t.filter), Some(&t.demos), None)
+            }
+            #[cfg(target_os = "linux")]
+            Command::Mount(m) | Command::Unmount(m) => {
+                (Some(&mut m.filter), None, Some(m.output.json))
+            }
+            Command::Config(output) => (None, None, Some(output.json)),
+            Command::Version => (None, None, None),
+        };
+        let f = before.query.filter;
+        if let Some(filter) = filter {
+            merge(&mut filter.serial, f.serial, "--serial")?;
+            merge(&mut filter.bus_id, f.bus_id, "--busid")?;
+            merge(&mut filter.vid, f.vid, "--vid")?;
+            merge(&mut filter.pid, f.pid, "--pid")?;
+        } else {
+            ensure!(!f.active(), "该命令不支持 USB 筛选。");
+        }
+        ensure!(!json || output.is_some(), "该命令不支持 --json。");
+        let prefix = before.query.demos;
+        let demo = prefix.demo || prefix.demo_multi;
+        ensure!(!demo || demos.is_some(), "该命令不支持离线演示。");
+        let after = demos.is_some_and(|d| d.demo || d.demo_multi);
+        ensure!(!demo || !after, "只能指定一种演示模式。");
+        let opts = Options {
+            json: json || output.unwrap_or_default(),
+            demo: demo || after,
+            multi: prefix.demo_multi || demos.is_some_and(|d| d.demo_multi),
+        };
+        Ok((opts, command))
+    }
+}

@@ -10,8 +10,10 @@ pub struct Config {
     rate_range: Option<std::ops::Range<usize>>,
 }
 
+pub const RATES: [&str; 4] = ["2M", "1M", "500K", "125K"];
+
 pub fn known_rate(s: &str) -> bool {
-    matches!(s, "2M" | "1M" | "500K" | "125K")
+    RATES.contains(&s)
 }
 
 impl Config {

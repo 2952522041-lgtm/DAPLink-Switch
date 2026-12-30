@@ -60,7 +60,7 @@ pwsh -NoProfile -File tests/windows-launch.ps1 -Path dist/DAPLinkSwitch.exe
 | `src/windows.rs` | Windows 配置盘与 USB 主机识别、写入互斥 |
 | `src/linux.rs`、`src/linux/mount.rs` | Linux 与 WSL 2 的 USB 身份识别、配置盘挂载和卸载 |
 | `src/macos.rs` | macOS 挂载盘识别和 IOKit |
-| `src/cli.rs`、`src/tui.rs` | 纯命令行、JSON 接口、交互式终端 |
+| `src/cli/args.rs`、`src/cli.rs`、`src/tui.rs` | clap 参数解析、命令行与 JSON 输出、交互式终端 |
 | `src/desktop.rs`、`src/desktop/paint.rs`、`src/picker.rs` | Windows 桌面窗口及系统选择器 |
 
 ## 发布流程

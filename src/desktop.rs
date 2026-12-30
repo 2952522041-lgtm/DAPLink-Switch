@@ -8,6 +8,7 @@ use crate::{
 use anyhow::{ensure, Result};
 use std::{
     cell::RefCell,
+    ffi::OsString,
     path::PathBuf,
     ptr::{null, null_mut},
     sync::mpsc,
@@ -39,7 +40,7 @@ const UNDO: usize = 301;
 const MORE: usize = 302;
 const CLASS: *const u16 = w!("DapLinkSwitch.Desktop");
 
-pub fn launch_args(mut args: Vec<String>) -> (Vec<String>, bool) {
+pub fn launch_args(mut args: Vec<OsString>) -> Vec<OsString> {
     // A double click creates a private console. Never detach a shared terminal.
     let plain = args.is_empty() || args == ["--demo"] || args == ["--demo-multi"];
     let mut list = [0u32; 2];
@@ -52,9 +53,7 @@ pub fn launch_args(mut args: Vec<String>) -> (Vec<String>, bool) {
         }
         args.push("gui".into());
     }
-    let gui =
-        args.iter().any(|x| x.eq_ignore_ascii_case("gui")) && !args.iter().any(|x| x == "--json");
-    (args, gui)
+    args
 }
 
 pub fn startup_error(message: &str) {

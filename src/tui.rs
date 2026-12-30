@@ -16,7 +16,9 @@ use std::collections::HashMap;
 use std::io::{self, IsTerminal, Write};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-struct Terminal;
+struct Terminal {
+    colors: bool,
+}
 impl Terminal {
     fn enter() -> Result<Self> {
         ensure!(
@@ -24,14 +26,21 @@ impl Terminal {
             "dap tui 需要交互式终端。脚本请使用 dap status --json。"
         );
         terminal::enable_raw_mode()?;
-        let guard = Self;
+        let guard = Self {
+            colors: anstream::AutoStream::choice(&io::stdout()) != anstream::ColorChoice::Never,
+        };
+        // Use the same explicit --color override as clap, even with NO_COLOR set.
+        crossterm::style::force_color_output(guard.colors);
         execute!(io::stdout(), EnterAlternateScreen, Hide)?;
         Ok(guard)
     }
 }
 impl Drop for Terminal {
     fn drop(&mut self) {
-        let _ = execute!(io::stdout(), ResetColor, Show, LeaveAlternateScreen);
+        if self.colors {
+            let _ = execute!(io::stdout(), ResetColor);
+        }
+        let _ = execute!(io::stdout(), Show, LeaveAlternateScreen);
         let _ = terminal::disable_raw_mode();
     }
 }
@@ -204,14 +213,17 @@ fn status_lines(message: &str, width: usize) -> (&str, &str) {
     (text, "")
 }
 
-fn render(m: &Menu, label: &str) -> Result<()> {
+fn render(m: &Menu, label: &str, colors: bool) -> Result<()> {
     let (cols, rows) = terminal::size()?;
     let mut out = io::stdout().lock();
     let width = (cols.saturating_sub(2) as usize).min(86);
     let x = (cols.saturating_sub(width as u16)) / 2;
-    queue!(out, ResetColor, MoveTo(0, 0), Clear(ClearType::All))?;
+    queue!(out, MoveTo(0, 0), Clear(ClearType::All))?;
     let mut line = |y: u16, s: &str, color: Color, sel: bool| -> io::Result<()> {
         let mut t = clip(s, width);
+        if !colors {
+            return queue!(out, MoveTo(x, y), Print(t));
+        }
         if sel {
             t.push_str(&" ".repeat(width.saturating_sub(t.width())));
             queue!(out, SetBackgroundColor(Color::Cyan))?;
@@ -348,11 +360,11 @@ fn render(m: &Menu, label: &str) -> Result<()> {
 }
 
 pub fn run(engine: &Engine, filter: &Filter) -> Result<u8> {
-    let _terminal = Terminal::enter()?;
+    let terminal = Terminal::enter()?;
     let mut m = Menu::default();
     m.refresh(engine, filter);
     loop {
-        render(&m, engine.host.label())?;
+        render(&m, engine.host.label(), terminal.colors)?;
         match event::read()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
                 if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
@@ -368,7 +380,7 @@ pub fn run(engine: &Engine, filter: &Filter) -> Result<u8> {
                         }
                         m.note = "正在核对设备及配置，请勿拔出探针…".into();
                         m.error = false;
-                        render(&m, engine.host.label())?;
+                        render(&m, engine.host.label(), terminal.colors)?;
                         m.act(engine, filter, key.code != KeyCode::Enter);
                     }
                     k => m.navigate(k),

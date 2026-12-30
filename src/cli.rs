@@ -1,41 +1,31 @@
+mod args;
+
 use crate::{
-    config,
-    engine::{Action, Device, Engine, Outcome, State},
+    engine::{Action, Demo, Device, Engine, Host, Outcome, State},
     profiles,
     usb::Filter,
 };
 use anyhow::{ensure, Context, Result};
-use std::io::{self, IsTerminal, Write};
+pub use args::Cli;
+use args::{Command, Options};
+use clap::{
+    builder::styling::{AnsiColor, Style},
+    CommandFactory,
+};
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+};
 
-pub const HELP: &str = concat!(
-    "DAPLink Switch ",
-    env!("CARGO_PKG_VERSION"),
-    " · Horco V208
+const ACCENT: Style = AnsiColor::Cyan.on_default();
+const HEADING: Style = ACCENT.bold();
+const SUCCESS: Style = AnsiColor::Green.on_default();
+const WARNING: Style = AnsiColor::Yellow.on_default();
+const ERROR: Style = AnsiColor::Red.on_default().bold();
 
-  dap config                打印配置文件路径，首次创建带注释的 TOML 示例
-  dap list | dap status     查看主机、当前配置和 profile 列表
-  dap set <ID>              按 profile ID 切换，例如 dap set central
-  dap undo                  撤销该主机本次连接中的最近一次切换
-  dap tui                   终端界面，Tab 换主机，↑↓ 选择，Enter 应用
-  dap menu                  单次文本菜单，回车取消
-  dap gui                   图形选择器
-  dap mount | dap unmount   Linux / WSL 2 挂载或卸载配置盘
-
-  --serial 序列号, -s       完整 USB 序列号
-  --busid 位置              当前系统的 USB 位置，见 dap status
-  --vid 厂商号 --pid 产品号  各为 4 位十六进制，可单用或与其他条件组合
-  --expect 当前地址          切换或撤销前核对 8 位十六进制地址
-  --expect-rate 当前速率     切换或撤销前核对 2M、1M、500K 或 125K
-  --demo | --demo-multi     单台或双台离线演示，不访问 USB
-  --json                    非交互 JSON 输出
-  --version, -V             版本
-  --help, -h                帮助
-
-内置 profile 为 trident、central、tele，速率均为 2M。自定义项可用 keep 保持原速率。
-筛选条件须同时命中唯一设备。请先停止调试、烧录和串口通信。
-写入后 Linux 和 macOS 先卸载配置盘，再手动重新插拔主机并核对目标板。
-"
-);
+pub fn print_error(message: &str) {
+    anstream::eprintln!("{ERROR}DAPLink{ERROR:#} · {}", clean(message));
+}
 
 pub fn clean(s: &str) -> String {
     s.chars()
@@ -49,90 +39,28 @@ pub fn clean(s: &str) -> String {
         .collect()
 }
 
-#[derive(Default)]
-pub struct Options {
-    pub demo: bool,
-    pub multi: bool,
-    pub command: String,
-    json: bool,
-    expected: Option<String>,
-    expected_rate: Option<String>,
-    pub filter: Filter,
-    profile: Option<String>,
+impl Cli {
+    pub fn run(self) -> Result<u8> {
+        let (opts, command) = self.resolve()?;
+        if matches!(command, Command::Version) {
+            print!("{}", Self::command().render_version());
+            return Ok(0);
+        }
+        if opts.demo {
+            let temp = tempfile::Builder::new().prefix("dap-demo-").tempdir()?;
+            let demo = if opts.multi {
+                Demo::multiple(temp.path())?
+            } else {
+                Demo::create(temp.path())?
+            };
+            opts.execute(command, temp.path().join("state"), &demo)
+        } else {
+            opts.execute(command, crate::data_dir()?, &crate::platform::System)
+        }
+    }
 }
 
 impl Options {
-    pub fn parse(args: &[String]) -> Result<Self> {
-        let mut opts = Self::default();
-        let mut args = args.iter();
-        let mut words = Vec::new();
-        while let Some(word) = args.next() {
-            match word.as_str() {
-                "--demo" | "--demo-multi" => {
-                    ensure!(!opts.demo, "只能指定一种演示模式。");
-                    opts.demo = true;
-                    opts.multi = word == "--demo-multi";
-                }
-                "--json" => opts.json = true,
-                "--expect" => {
-                    ensure!(opts.expected.is_none(), "--expect 请只指定一次。");
-                    opts.expected = Some(config::address(args.next().context("缺少预期地址。")?)?);
-                }
-                "--expect-rate" => {
-                    let value = args.next().context("缺少预期速率。")?;
-                    ensure!(
-                        opts.expected_rate.is_none() && config::known_rate(value),
-                        "--expect-rate 仅可指定一次，支持 2M、1M、500K 或 125K。"
-                    );
-                    opts.expected_rate = Some(value.clone());
-                }
-                "--serial" | "-s" | "--vid" | "--pid" | "--busid" => {
-                    opts.filter
-                        .set(word, args.next().context("缺少 USB 筛选值。")?)?;
-                }
-                opt if opt.starts_with('-') => {
-                    anyhow::bail!("未知选项 {opt}，请用 dap --help 查看。")
-                }
-                _ => words.push(word),
-            }
-        }
-        opts.command = words.first().map_or_else(
-            || {
-                if !opts.json && io::stdin().is_terminal() && io::stdout().is_terminal() {
-                    "tui".into()
-                } else {
-                    "status".into()
-                }
-            },
-            |s| s.to_ascii_lowercase(),
-        );
-        let valid = match opts.command.as_str() {
-            "status" | "list" | "undo" => words.len() <= 1,
-            "mount" | "unmount" => {
-                ensure!(
-                    cfg!(target_os = "linux"),
-                    "挂载命令仅适用于 Linux 和 WSL 2。"
-                );
-                ensure!(!opts.demo, "离线演示不支持挂载或卸载。");
-                words.len() == 1
-            }
-            "menu" | "gui" | "tui" => words.len() <= 1 && !opts.json,
-            "config" => !opts.filter.active() && !opts.demo && words.len() == 1,
-            "set" => {
-                opts.profile = words.get(1).copied().cloned();
-                words.len() == 2
-            }
-            _ => anyhow::bail!("未知命令，请用 dap set <ID> 切换，或用 dap --help 查看帮助。"),
-        };
-        ensure!(valid, "参数不正确，请用 dap --help 查看。");
-        ensure!(
-            (opts.expected.is_none() && opts.expected_rate.is_none())
-                || matches!(opts.command.as_str(), "set" | "undo"),
-            "--expect 和 --expect-rate 只能用于切换或撤销。"
-        );
-        Ok(opts)
-    }
-
     fn report(&self, reply: Outcome, state: Option<&State>) -> Result<u8> {
         if self.json {
             println!(
@@ -141,111 +69,104 @@ impl Options {
                 "Message":reply.message,"RadioVerified":false,"State":state})
             );
         } else if !reply.message.is_empty() {
-            println!("{}", clean(&reply.message));
+            let style = if reply.changed { SUCCESS } else { ACCENT };
+            anstream::println!("{style}{}{style:#}", clean(&reply.message));
         }
         Ok(0)
     }
 
-    pub fn execute(&self, e: &Engine) -> Result<u8> {
-        let cmd = self.command.as_str();
-        if cmd == "config" {
-            let (path, created) = profiles::init(&e.home)?;
-            if self.json {
-                println!(
-                    "{}",
-                    serde_json::json!({"Ok":true,"Changed":created,"Path":path,
-                    "RadioVerified":false,"State":null})
-                );
-            } else {
-                println!("{}", path.display());
+    fn execute(&self, command: Command, home: PathBuf, host: &(dyn Host + Sync)) -> Result<u8> {
+        #[cfg(windows)]
+        if let Command::Gui(target) = command {
+            return crate::desktop::run(home, host, target.filter, self.demo);
+        }
+        let e = &Engine { home, host };
+        match command {
+            Command::Version => {
+                unreachable!("version is printed before opening the device backend")
             }
-            return Ok(0);
-        }
-        if cmd == "tui" {
-            return crate::tui::run(e, &self.filter);
-        }
-        #[cfg(target_os = "linux")]
-        if matches!(cmd, "mount" | "unmount") {
-            use crate::linux::mount::{change, Action};
-            let action = if cmd == "mount" {
-                Action::Mount
-            } else {
-                Action::Unmount
-            };
-            let _lock = crate::files::session_lock(&e.home)?;
-            return self.report(change(action, &self.filter, self.json)?, None);
-        }
-        let state = e.state()?.select(&self.filter)?;
-        let gui = cmd == "gui";
-        let menu = matches!(cmd, "menu" | "gui");
-        if cmd == "menu" || matches!(cmd, "status" | "list") && !self.json {
-            show(e, &state);
-        }
-        if matches!(cmd, "status" | "list") {
-            return self.report(Outcome::note(""), Some(&state));
-        }
-        ensure!(
-            !state.devices.is_empty(),
-            "未检测到 Horco V208 主机，请检查 USB 和配置盘。{}",
-            state.warning
-        );
-        let d = if state.devices.len() == 1 {
-            &state.devices[0]
-        } else {
-            ensure!(
-                menu,
-                "发现多支探针，请先用 dap status 核对，再用 --busid、--serial 等条件指定一台。"
-            );
-            let index = if gui {
-                let items = state
-                    .devices
-                    .iter()
-                    .map(|d| clean(&d.label()))
-                    .collect::<Vec<_>>();
-                let Some(index) = crate::picker::choose("选择主机", &items)? else {
+            Command::Config(_) => {
+                let (path, created) = profiles::init(&e.home)?;
+                if self.json {
+                    println!(
+                        "{}",
+                        serde_json::json!({"Ok":true,"Changed":created,"Path":path,
+                        "RadioVerified":false,"State":null})
+                    );
+                } else {
+                    println!("{}", path.display());
+                }
+                Ok(0)
+            }
+            Command::Tui(target) => crate::tui::run(e, &target.filter),
+            #[cfg(target_os = "linux")]
+            Command::Mount(ref m) | Command::Unmount(ref m) => {
+                use crate::linux::mount::{change, Action};
+                let action = if matches!(command, Command::Mount(_)) {
+                    Action::Mount
+                } else {
+                    Action::Unmount
+                };
+                let _lock = crate::files::session_lock(&e.home)?;
+                self.report(change(action, &m.filter, self.json)?, None)
+            }
+            Command::Status(query) => {
+                let state = e.state()?.select(&query.filter)?;
+                if !self.json {
+                    show(e, &state);
+                }
+                self.report(Outcome::note(""), Some(&state))
+            }
+            Command::Menu(ref target) | Command::Gui(ref target) => {
+                let filter = &target.filter;
+                let gui = matches!(command, Command::Gui(_));
+                let state = e.state()?.select(filter)?;
+                if !gui {
+                    show(e, &state);
+                }
+                let Some(d) = select_device(&state, true, gui)? else {
                     return Ok(0);
                 };
-                index
-            } else {
-                let input = ask("选择主机编号，回车退出")?;
-                if input.is_empty() {
+                let Some(action) = self.pick(&state, d, gui)? else {
                     return Ok(0);
-                }
-                input
-                    .parse::<usize>()?
-                    .checked_sub(1)
-                    .context("编号从 1 开始。")?
-            };
-            state.devices.get(index).context("主机编号不存在。")?
-        };
-        ensure!(d.ready, "{}", d.issue);
-        if let Some(expected) = &self.expected {
+                };
+                self.switch(e, filter, d, action)
+            }
+            Command::Set { id, args } => self.write(e, args, Some(id)),
+            Command::Undo(args) => self.write(e, args, None),
+        }
+    }
+
+    fn write(&self, e: &Engine, args: args::WriteArgs, id: Option<String>) -> Result<u8> {
+        let filter = &args.query.filter;
+        let state = e.state()?.select(filter)?;
+        let d = select_device(&state, false, false)?.context("未选择主机。")?;
+        if let Some(expected) = args.expect {
             ensure!(
-                &d.address == expected,
+                d.address == expected,
                 "当前地址为 {}，与预期 {} 不符，已取消。",
                 d.address,
                 expected
             );
         }
-        if let Some(rate) = &self.expected_rate {
+        if let Some(rate) = args.expect_rate {
             ensure!(
-                &d.rate == rate,
+                d.rate == rate,
                 "当前速率为 {}，与预期 {} 不符，已取消。",
                 d.rate,
                 rate
             );
         }
-        let action = if menu {
-            let Some(action) = self.pick(&state, d, gui)? else {
-                return Ok(0);
-            };
-            action
-        } else if let Some(id) = &self.profile {
+        let action = if let Some(id) = id {
             ensure!(!state.profiles.is_empty(), "{}", state.warning);
-            Action::Set(profiles::choose(&state.profiles, id)?.clone())
+            Action::Set(profiles::choose(&state.profiles, &id)?.clone())
         } else {
             Action::Undo
         };
+        self.switch(e, filter, d, action)
+    }
+
+    fn switch(&self, e: &Engine, filter: &Filter, d: &Device, action: Action) -> Result<u8> {
         #[cfg(windows)]
         let _gate = if !self.demo {
             Some(crate::windows::lock()?)
@@ -254,7 +175,7 @@ impl Options {
         };
         let mut reply = e.switch(d, action)?;
         let updated = if self.json {
-            match e.state().and_then(|s| s.select(&self.filter)) {
+            match e.state().and_then(|s| s.select(filter)) {
                 Ok(s) => Some(s),
                 Err(err) => {
                     reply.message.push_str(&format!(" 未能刷新状态。{err:#}"));
@@ -302,9 +223,9 @@ impl Options {
                 None => Action::Undo,
             }));
         }
-        println!("\n已选主机  {prompt}");
+        anstream::println!("\n{HEADING}已选主机{HEADING:#}  {prompt}");
         if let Some(undo) = d.undo_label() {
-            println!("  :undo  撤销至 {undo}");
+            anstream::println!("  {ACCENT}:undo{ACCENT:#}  撤销至 {undo}");
         }
         let id = ask("输入 profile ID，回车退出")?;
         match id.as_str() {
@@ -318,39 +239,128 @@ impl Options {
 }
 
 fn ask(prompt: &str) -> Result<String> {
-    print!("{prompt} > ");
+    anstream::print!("{HEADING}{prompt} >{HEADING:#} ");
     io::stdout().flush()?;
     let mut s = String::new();
     io::stdin().read_line(&mut s)?;
     Ok(s.trim().to_string())
 }
 
+fn select_device(state: &State, menu: bool, gui: bool) -> Result<Option<&Device>> {
+    ensure!(
+        !state.devices.is_empty(),
+        "未检测到 Horco V208 主机，请检查 USB 和配置盘。{}",
+        state.warning
+    );
+    let d = if state.devices.len() == 1 {
+        &state.devices[0]
+    } else {
+        ensure!(
+            menu,
+            "发现多支探针，请先用 dap status 核对，再用 --busid、--serial 等条件指定一台。"
+        );
+        let index = if gui {
+            let items = state
+                .devices
+                .iter()
+                .map(|d| clean(&d.label()))
+                .collect::<Vec<_>>();
+            let Some(index) = crate::picker::choose("选择主机", &items)? else {
+                return Ok(None);
+            };
+            index
+        } else {
+            let input = ask("选择主机编号，回车退出")?;
+            if input.is_empty() {
+                return Ok(None);
+            }
+            input
+                .parse::<usize>()?
+                .checked_sub(1)
+                .context("编号从 1 开始。")?
+        };
+        state.devices.get(index).context("主机编号不存在。")?
+    };
+    ensure!(d.ready, "{}", d.issue);
+    Ok(Some(d))
+}
+
 fn show(e: &Engine, state: &State) {
+    use anstream::println;
     let note = if e.host.is_demo() {
         "不会访问 USB"
     } else {
         "写入后请手动重新插拔主机"
     };
-    println!("DAPLink  ·  {}  ·  {note}\n", e.host.label());
+    println!(
+        "{HEADING}DAPLink{HEADING:#}  ·  {}  ·  {note}\n",
+        e.host.label()
+    );
     if state.devices.is_empty() && state.warning.is_empty() {
-        println!("  暂未发现 Horco V208。请检查主机和配置盘。");
+        println!("  {WARNING}暂未发现 Horco V208。请检查主机和配置盘。{WARNING:#}");
     }
     for (i, d) in state.devices.iter().enumerate() {
-        println!("  {}  {}  {}", i + 1, clean(&d.label()), d.mode);
+        let (id, style) = match &d.profile_id {
+            Some(id) => (id.as_str(), SUCCESS),
+            None => ("未匹配", WARNING),
+        };
+        let bus = if d.usb.bus_id.is_empty() {
+            "?"
+        } else {
+            &d.usb.bus_id
+        };
+        println!(
+            "  {HEADING}{}  Bus {}{HEADING:#}  {style}{id}{style:#}  {}  {}  {}",
+            i + 1,
+            clean(bus),
+            clean(&d.address),
+            clean(&d.rate),
+            clean(&d.mode)
+        );
+        println!(
+            "     {}:{}  SN {}  {}",
+            d.usb.vid,
+            d.usb.pid,
+            d.usb.serial,
+            clean(&d.drive)
+        );
         if !d.issue.is_empty() {
-            println!("  {}", clean(&d.issue));
+            println!("     {WARNING}{}{WARNING:#}", clean(&d.issue));
         }
         if let Some(undo) = d.undo_label() {
-            println!("  可撤销至 {undo}");
+            println!("     {ACCENT}可撤销至{ACCENT:#} {undo}");
         }
     }
     if !state.warning.is_empty() {
-        println!("  {}", clean(&state.warning));
+        println!("  {WARNING}{}{WARNING:#}", clean(&state.warning));
     }
     if !state.profiles.is_empty() {
-        println!("\n  Profile  ·  名称 [ID]  地址  速率  说明");
+        // IDs are ASCII. Pad the text before adding any terminal styling.
+        let heading = "Profile ID";
+        let width = state
+            .profiles
+            .iter()
+            .map(|p| p.id.len())
+            .max()
+            .unwrap_or_default()
+            .max(heading.len());
+        println!("\n  {HEADING}{heading:width$}  无线地址  速率  名称与说明{HEADING:#}");
         for p in &state.profiles {
-            println!("  {}", p.label());
+            let current = state
+                .devices
+                .iter()
+                .any(|d| d.profile_id.as_ref() == Some(&p.id));
+            let style = if current { SUCCESS } else { ACCENT };
+            let rate = p.fixed_rate().unwrap_or("keep");
+            let description = if p.description.is_empty() {
+                String::new()
+            } else {
+                format!("  ·  {}", p.description)
+            };
+            println!(
+                "  {style}{:width$}{style:#}  {}  {rate:<4}  {}{description}",
+                p.id, p.address, p.name
+            );
         }
     }
 }
