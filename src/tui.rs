@@ -43,12 +43,12 @@ impl Source<'_> {
         match self {
             Self::Local(e) => {
                 #[cfg(windows)]
-                let _gate = if e.host.can_restart() {
+                let _gate = if !e.host.is_demo() {
                     Some(crate::windows::lock()?)
                 } else {
                     None
                 };
-                Ok(e.switch(d, target, undo, false)?.message)
+                Ok(e.switch(d, target, undo)?.message)
             }
             #[cfg(target_os = "linux")]
             Self::Windows => {
@@ -80,7 +80,7 @@ fn interop(args: &[&str]) -> Result<serde_json::Value> {
     let obj: serde_json::Value =
         serde_json::from_slice(&child.stdout).context("未收到有效的 Windows JSON 响应。")?;
     ensure!(
-        obj["Ok"] == true && matches!(child.status.code(), Some(0 | 3)),
+        obj["Ok"] == true && child.status.success(),
         "{}",
         obj["Message"].as_str().unwrap_or("Windows 操作失败。")
     );
@@ -122,7 +122,6 @@ impl Menu {
                 profiles: profiles::defaults(),
                 devices: vec![],
                 warning: String::new(),
-                auto_restart: false,
             },
             serial: sn.map(str::to_owned),
             fixed: sn.is_some(),
@@ -258,6 +257,17 @@ fn clip(text: &str, width: usize) -> String {
     }
     out
 }
+// Keep the confirmation and the next step visible even in a 40-column terminal.
+fn status_lines(message: &str, width: usize) -> (&str, &str) {
+    let text = message.trim();
+    if text.width() > width {
+        if let Some(pos) = text.find('。') {
+            return text.split_at(pos + '。'.len_utf8());
+        }
+    }
+    (text, "")
+}
+
 fn render(m: &Menu, label: &str) -> Result<()> {
     let (cols, rows) = terminal::size()?;
     let mut out = io::stdout().lock();
@@ -359,17 +369,15 @@ fn render(m: &Menu, label: &str) -> Result<()> {
         &m.note[..]
     } else if label == "离线演示" {
         "模拟设备，不会访问 USB。"
-    } else if m.state.auto_restart && !label.starts_with("WSL") {
-        "请先停止调试。切换后将请求 Windows 重启该设备。"
     } else {
-        "请先停止调试。切换后请重新上电并核对无线目标。"
+        "请先停止调试。写入后请手动重新插拔主机。"
     };
-    line(
-        y + 1,
-        msg,
-        if m.error { Color::Yellow } else { Color::Green },
-        false,
-    )?;
+    let (first, next) = status_lines(msg, width);
+    let color = if m.error { Color::Yellow } else { Color::Green };
+    line(y + 1, first, color, false)?;
+    if !next.is_empty() {
+        line(y + 2, next, color, false)?;
+    }
     line(
         y + 3,
         "↑↓ 选择    Enter 切换    U 撤销",
@@ -449,5 +457,10 @@ mod tests {
     fn width_and_control_characters() {
         assert_eq!(clip("探针 1234", 5), "探针…");
         assert_eq!(clip("ab\x1bcd", 9), "ab�cd");
+        let msg = "已写入并校验 375f0497。请先卸载配置盘，再手动重新插拔主机。";
+        let (first, next) = status_lines(msg, 38);
+        assert_eq!(first, "已写入并校验 375f0497。");
+        assert!(next.contains("手动重新插拔") && next.width() <= 38);
+        assert_eq!(status_lines(msg, 86), (msg, ""));
     }
 }

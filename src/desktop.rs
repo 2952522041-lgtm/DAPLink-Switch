@@ -69,21 +69,16 @@ pub fn startup_error(message: &str) {
 
 enum Job {
     Scan,
-    Change(Device, String, bool),
-    Cycle(Device),
-    Restart(bool),
+    Change(Box<Device>, String, bool),
 }
 
 fn perform(engine: &Engine, job: Job, demo: bool) -> Result<Outcome> {
-    if matches!(job, Job::Scan) {
-        return Ok(Outcome::note(""));
-    }
-    let _gate = if demo { None } else { Some(windows::lock()?) };
     match job {
-        Job::Change(d, target, undo) => engine.switch(&d, &target, undo, false),
-        Job::Cycle(d) => engine.cycle(&d),
-        Job::Restart(on) => engine.set_restart(on),
-        Job::Scan => unreachable!(),
+        Job::Scan => Ok(Outcome::note("")),
+        Job::Change(d, target, undo) => {
+            let _gate = if demo { None } else { Some(windows::lock()?) };
+            engine.switch(&d, &target, undo)
+        }
     }
 }
 
@@ -103,7 +98,6 @@ impl View {
             state: State {
                 profiles: profiles::defaults(),
                 devices: Vec::new(),
-                auto_restart: false,
                 warning: String::new(),
             },
             selected: None,
@@ -145,10 +139,7 @@ impl View {
         self.writing = false;
         self.error = false;
         self.note = match reply {
-            Ok(out) => {
-                self.error = out.code() != 0;
-                out.message
-            }
+            Ok(out) => out.message,
             Err(e) => {
                 self.error = true;
                 format!("{e:#}")
@@ -226,17 +217,6 @@ fn repaint(hwnd: HWND) {
     });
 }
 
-fn ask(parent: HWND, message: &str) -> bool {
-    unsafe {
-        MessageBoxW(
-            parent,
-            wide(message).as_ptr(),
-            w!("DAPLink Switch"),
-            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
-        ) == IDYES
-    }
-}
-
 fn action(hwnd: HWND, id: usize) -> Option<Job> {
     let allowed = VIEW.with_borrow(|v| v.enabled(id));
     if !allowed {
@@ -261,61 +241,41 @@ fn action(hwnd: HWND, id: usize) -> Option<Job> {
         }
         return None;
     }
-    let device = VIEW.with_borrow(|v| v.selected().filter(|d| d.ready).cloned());
+    let device = VIEW.with_borrow(|v| v.selected().filter(|d| d.ready).cloned().map(Box::new));
     if id == MORE {
-        let (mut items, extra, auto, demo, note) = VIEW.with_borrow(|v| {
-            let mut entries = Vec::new();
-            let mut addresses = Vec::new();
-            for p in v.state.profiles.iter().skip(3).filter(|_| device.is_some()) {
-                entries.push(format!("切换到 {}    {}", p.name, p.id));
-                addresses.push(p.id.clone());
-            }
-            (
-                entries,
-                addresses,
-                v.state.auto_restart,
-                v.demo,
-                v.note.clone(),
-            )
+        let (extra, note) = VIEW.with_borrow(|v| {
+            let extra: Vec<_> = v
+                .state
+                .profiles
+                .iter()
+                .skip(3)
+                .filter(|_| device.is_some())
+                .cloned()
+                .collect();
+            (extra, v.note.clone())
         });
-        let details = items.len();
-        items.push("查看状态与帮助".to_string());
-        if !demo {
-            items.push(
-                if auto {
-                    "关闭切换后自动重启"
-                } else {
-                    "开启切换后自动重启"
-                }
-                .into(),
+        if !extra.is_empty() {
+            let mut items: Vec<_> = extra
+                .iter()
+                .map(|p| format!("切换到 {}    {}", p.name, p.id))
+                .collect();
+            items.push("查看状态与帮助".to_string());
+            let i = crate::picker::choose("更多操作", &items).ok()??;
+            if let Some(profile) = extra.get(i) {
+                return Some(Job::Change(device?, profile.id.clone(), false));
+            }
+        }
+        let msg = format!(
+            "{}\n\n切换前请停止调试、烧录和串口通信。写入后请手动重新插拔主机，并核对实际连接的目标板。\n\n在终端用 dap add 名称 8位ID 添加预设，刷新后在更多操作中选择。\n\nDAPLink Switch {}",
+            note.trim(), env!("CARGO_PKG_VERSION")
+        );
+        unsafe {
+            MessageBoxW(
+                hwnd,
+                wide(msg.trim()).as_ptr(),
+                w!("DAPLink Switch"),
+                MB_OK | MB_ICONINFORMATION,
             );
-            if device.is_some() {
-                items.push("尝试循环当前 USB 端口…".into());
-            }
-        }
-        let i = crate::picker::choose("更多操作", &items).ok()??;
-        if let Some(addr) = extra.get(i) {
-            return Some(Job::Change(device?, addr.clone(), false));
-        }
-        if i == details {
-            let msg=format!("{}\n\n切换前请停止调试、烧录和串口通信。写入后请重新插拔主机，并核对实际连接的目标板。\n\n在终端用 dap add 名称 8位ID 添加预设，刷新后在更多操作中选择。\n\nDAPLink Switch {}",note.trim(),env!("CARGO_PKG_VERSION"));
-            unsafe {
-                MessageBoxW(
-                    hwnd,
-                    wide(msg.trim()).as_ptr(),
-                    w!("DAPLink Switch"),
-                    MB_OK | MB_ICONINFORMATION,
-                );
-            }
-        } else if i == details + 1 && !demo {
-            if auto || ask(hwnd,"开启后，切换或撤销会请求管理员授权来重启探针。USB 重启不能保证重新上电。确定开启吗？") {
-                return Some(Job::Restart(!auto));
-            }
-        } else if !demo {
-            let d = device?;
-            if ask(hwnd,&format!("确认已停止调试、烧录和串口通信？\n\n将尝试断开并重新连接 {}，不会改写 ID。此操作需要管理员权限，无法保证切断 5V 供电。",d.serial)){
-                return Some(Job::Cycle(d));
-            }
         }
         return None;
     }

@@ -10,12 +10,14 @@
 
 ## 安装
 
+[下载 v2.2.0 便携版](https://github.com/trident-rm/DAPLink-Switch/releases/tag/v2.2.0) · 或通过 Cargo 安装
+
 ```sh
-cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v2.1.0 --locked --config net.git-fetch-with-cli=true
+cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v2.2.0 --locked --config net.git-fetch-with-cli=true
 ```
 
 - 从源码安装可在仓库根目录运行 `cargo install --path . --locked`。卸载用 `cargo uninstall daplink-switch`。
-- WSL 默认通过 Windows 访问 USB，两端需安装相同版本。已转发探针的情况见 [WSL 原生模式](docs/reference.md#usb-与平台)。
+- WSL 使用 Linux 便携包即可。用 Cargo 安装时，Windows 和 WSL 两端需保持同一版本。详见 [WSL 配置](docs/reference.md#usb-与平台)。
 
 ## 切换目标
 
@@ -28,7 +30,7 @@ cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v2.1.
 | **Tele** | `1af12ab7` | `dap tele` | `dap 3` |
 
 > [!IMPORTANT]
-> **看到「已写入并校验」后，请重新插拔电脑端的 DAPLink。** Linux、macOS 和 WSL 原生模式下，先卸载或弹出配置盘。
+> **切换或撤销后，看到「已写入并校验」再手动重新插拔电脑端的 DAPLink。** Linux、macOS 和 WSL 原生模式下，先卸载或弹出配置盘。
 >
 > `dap status` 显示的是配置文件中保存的地址。队内实测，V208 主机重新上电后才连到新目标。地址已更新时无需重复写入，烧录前请核对实际连接的板卡。
 
@@ -42,7 +44,7 @@ cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v2.1.
 | `dap gui` | 打开图形界面，Windows 也可双击 `dap.exe` |
 | `dap tui --demo` | 离线演示，不访问 USB |
 | `dap list` | 查看设备与全部预设 |
-| `dap undo` | 恢复上一次切换前的地址，撤销后也需重新插拔 |
+| `dap undo` | 恢复上一次切换前的地址，完成后手动重新插拔 |
 | `dap add 备用 0123abcd` | 保存本地预设，地址为 8 位十六进制 ID |
 | `dap set 备用` | 切换到已保存的预设 |
 | `dap remove 备用` | 删除本地预设 |

@@ -1,14 +1,11 @@
 //! SetupAPI maps the disk number to its own composite USB parent.
-//! Only the validated parent instance is passed to the system PnP utility.
-use crate::{engine::Host, files::Port, restart};
-mod cycle;
-use anyhow::{bail, ensure, Context, Result};
+use crate::{config::usb_parent_serial, engine::Host, files::Port};
+use anyhow::{ensure, Context, Result};
 use std::collections::HashMap;
 use std::io;
 use std::mem::size_of;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
-use std::time::{Duration, Instant};
 use windows_sys::{
     core::w,
     Win32::{
@@ -18,15 +15,10 @@ use windows_sys::{
         },
         Foundation::{
             CloseHandle, GetLastError, ERROR_NO_MORE_ITEMS, HANDLE, INVALID_HANDLE_VALUE,
-            WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+            WAIT_ABANDONED, WAIT_OBJECT_0,
         },
         Storage::FileSystem::*,
-        System::{
-            Ioctl::*, SystemInformation::GetSystemDirectoryW, Threading::*, IO::DeviceIoControl,
-        },
-        UI::Shell::{
-            ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
-        },
+        System::{Ioctl::*, Threading::*, IO::DeviceIoControl},
     },
 };
 
@@ -151,7 +143,7 @@ fn parent(mut dev: u32) -> Option<Port> {
             break;
         }
         let id = text(&buffer).to_ascii_uppercase();
-        if let Some(serial) = restart::parent_serial(&id) {
+        if let Some(serial) = usb_parent_serial(&id) {
             return Some(Port {
                 identity: id,
                 serial,
@@ -244,15 +236,6 @@ impl Host for System {
     fn label(&self) -> &'static str {
         "Windows USB"
     }
-    fn can_restart(&self) -> bool {
-        true
-    }
-    fn plan_cycle(&self, p: &Port) -> Result<()> {
-        cycle::preflight(p)
-    }
-    fn cycle(&self, p: &Port, raw: &[u8]) -> restart::Report {
-        cycle::run(self, p, raw)
-    }
     fn scan(&self) -> Result<Vec<Port>> {
         let mapped = disks()?;
         let mut ports = vec![];
@@ -307,83 +290,4 @@ impl Host for System {
         }
         Ok(ports)
     }
-    fn after_write(&self, port: &Port, bytes: &[u8]) -> restart::Report {
-        let args = match restart::confirm(self, port, bytes) {
-            Ok(args) => args,
-            Err(e) => return ("skipped", format!("已跳过重启。{e:#} 请核对 ID。")),
-        };
-        match submit(&args) {
-            Err(e)
-                if e.downcast_ref::<io::Error>().and_then(|v| v.raw_os_error()) == Some(1223) =>
-            {
-                (
-                    "cancelled",
-                    "已取消授权。ID 已保存，请手动重新插拔。".into(),
-                )
-            }
-            Err(e) => (
-                "failed",
-                format!("未能启动重启请求。{e:#} 请手动重新插拔。"),
-            ),
-            Ok(handle) => wait(self, handle, port, bytes),
-        }
-    }
-}
-
-fn submit(args: &str) -> Result<Handle> {
-    let mut system = vec![0u16; 32768];
-    let n = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) };
-    ensure!(
-        n > 0 && (n as usize) < system.len(),
-        "无法定位 Windows 系统目录。"
-    );
-    let file = wide(&format!(r"{}\pnputil.exe", text(&system)));
-    let params = wide(args);
-    let mut request = SHELLEXECUTEINFOW {
-        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
-        lpVerb: w!("runas"),
-        lpFile: file.as_ptr(),
-        lpDirectory: system.as_ptr(),
-        lpParameters: params.as_ptr(),
-        nShow: 0,
-        ..Default::default()
-    };
-    // No shell command line or user-supplied executable. Only pnputil is elevated.
-    if unsafe { ShellExecuteExW(&mut request) } == 0 {
-        return Err(io::Error::last_os_error().into());
-    }
-    if request.hProcess.is_null() {
-        bail!("Windows 未返回进程句柄。");
-    }
-    Ok(Handle(request.hProcess))
-}
-
-fn wait(host: &System, proc: Handle, p: &Port, raw: &[u8]) -> restart::Report {
-    let start = Instant::now();
-    let mut gone = false;
-    loop {
-        match unsafe { WaitForSingleObject(proc.0, 150) } {
-            WAIT_OBJECT_0 => break,
-            WAIT_TIMEOUT if start.elapsed() < Duration::from_secs(30) => {
-                if !gone {
-                    gone = matches!(restart::current(host, p), Ok(None));
-                }
-            }
-            WAIT_TIMEOUT => {
-                return (
-                    "pending",
-                    "重启请求仍未结束，请稍后核对，不要重复操作。".into(),
-                )
-            }
-            _ => return ("failed", "无法获取重启状态，请核对主机。".into()),
-        }
-    }
-    let mut code = 0;
-    if unsafe { GetExitCodeProcess(proc.0, &mut code) } == 0 {
-        return ("failed", "未能获取重启结果。".into());
-    }
-    restart::observe(host, p, raw, code, gone, || {
-        std::thread::sleep(Duration::from_millis(250))
-    })
 }

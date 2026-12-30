@@ -232,10 +232,8 @@ impl Canvas {
         self.text(rect(23, 187, 165, 36), "目标地址", 15, 700, INK, 0);
         let hint = if v.demo {
             "仅修改临时副本"
-        } else if v.state.auto_restart {
-            "写入后请求 USB 重启"
         } else {
-            "写入后需重新上电"
+            "写入后请手动重新插拔主机"
         };
         self.text(rect(194, 187, 286, 36), hint, 12, 400, HINT, DT_RIGHT);
 

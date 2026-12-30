@@ -140,7 +140,7 @@ mod tests {
             host: &h,
         };
         let state = e.state()?;
-        e.switch(&state.devices[0], "1af12ab7", false, false)?;
+        e.switch(&state.devices[0], "1af12ab7", false)?;
         assert_eq!(e.state()?.devices[0].id, "1af12ab7");
         fs::write(usb.join("idVendor"), "abcd")?;
         assert!(scan(m.as_bytes(), &sys)?.is_empty());

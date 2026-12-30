@@ -50,10 +50,7 @@ fn reject_invalid_inputs_and_stale_serial() {
         &["add", "two", "375f0497"],
         &["remove", "tele"],
         &["menu"],
-        &["restart", "on"],
         &["--bad"],
-        &["cycle"],
-        &["2", "--cycle"],
     ] {
         assert_eq!(cli(input, 2)["Ok"], false);
     }
@@ -88,7 +85,8 @@ fn status_is_a_fresh_demo_each_time() {
     let s = cli(&["status"], 0);
     assert_eq!(s["State"]["Profiles"].as_array().unwrap().len(), 3);
     assert_eq!(s["State"]["Devices"][0]["Serial"], "0000DEAD");
-    assert_eq!(s["State"]["AutoRestart"], false);
+    assert_eq!(s["Changed"], false);
+    assert_eq!(s["RadioVerified"], false);
 }
 
 #[test]
@@ -98,6 +96,7 @@ fn agent_calls_never_enter_the_interactive_ui() {
         0,
     );
     assert_eq!(good["Changed"], true);
+    assert!(good["Message"].as_str().unwrap().contains("临时副本"));
     assert_eq!(good["RadioVerified"], false);
     assert_eq!(good["State"]["Devices"][0]["Id"], "375f0497");
     let stale = cli(&["--expect", "1af12ab7", "central"], 2);

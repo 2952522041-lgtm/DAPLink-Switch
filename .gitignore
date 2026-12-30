@@ -11,8 +11,6 @@
 /favorites.json
 /backups/
 *.lock.tmp
-*.off
-*.on
 .env
 /.idea/
 /.vscode/

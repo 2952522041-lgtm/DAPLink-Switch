@@ -5,28 +5,12 @@ use std::cell::Cell;
 struct Fake {
     ports: Vec<Port>,
     calls: Cell<usize>,
-    restarts: Cell<usize>,
-    cycles: Cell<usize>,
-    cycle_supported: bool,
     change_at: usize,
     break_at: usize,
 }
 impl Host for Fake {
     fn label(&self) -> &'static str {
         "测试"
-    }
-    fn can_restart(&self) -> bool {
-        true
-    }
-    fn plan_cycle(&self, _: &Port) -> Result<()> {
-        ensure!(self.cycle_supported, "不支持该端口");
-        Ok(())
-    }
-    fn cycle(&self, p: &Port, raw: &[u8]) -> (&'static str, String) {
-        assert!(self.cycle_supported);
-        assert_eq!(p.bytes().unwrap(), raw);
-        self.cycles.set(self.cycles.get() + 1);
-        ("unconfirmed", "模拟端口循环".into())
     }
     fn scan(&self) -> Result<Vec<Port>> {
         self.calls.set(self.calls.get() + 1);
@@ -38,11 +22,6 @@ impl Host for Fake {
             ps.clear();
         }
         Ok(ps)
-    }
-    fn after_write(&self, p: &Port, data: &[u8]) -> (&'static str, String) {
-        assert_eq!(p.bytes().unwrap(), data);
-        self.restarts.set(self.restarts.get() + 1);
-        ("cancelled", "模拟取消".into())
     }
 }
 fn setup() -> Result<(tempfile::TempDir, Fake)> {
@@ -58,35 +37,6 @@ fn setup() -> Result<(tempfile::TempDir, Fake)> {
 }
 
 #[test]
-fn explicit_cycle_is_independent_of_pnp_and_does_not_rewrite() -> Result<()> {
-    let (tmp, mut h) = setup()?;
-    h.cycle_supported = true;
-    let e = Engine {
-        home: tmp.path().join("local"),
-        host: &h,
-    };
-    e.set_restart(true)?;
-    let d = e.state()?.devices.remove(0);
-    let old = d.port.bytes()?;
-    let status = e.cycle(&d)?;
-    assert!(!status.changed);
-    assert_eq!(status.code(), 3);
-    assert_eq!(d.port.bytes()?, old);
-    assert!(!e.backups(&d.serial).exists());
-    assert_eq!(h.cycles.get(), 1);
-    assert!(!e.switch(&d, &d.id, false, true)?.changed);
-    assert_eq!(h.cycles.get(), 1);
-    let res = e.switch(&d, "375f0497", false, true)?;
-    assert!(res.changed);
-    assert_eq!(res.code(), 3);
-    assert_eq!(h.cycles.get(), 2);
-    assert_eq!(h.restarts.get(), 0);
-    assert!(e.cycle(&d).is_err());
-    assert_eq!(h.cycles.get(), 2);
-    Ok(())
-}
-
-#[test]
 fn switch_backup_preserve_and_undo() -> Result<()> {
     let (tmp, fake) = setup()?;
     let e = Engine {
@@ -96,14 +46,11 @@ fn switch_backup_preserve_and_undo() -> Result<()> {
     let d = &e.state()?.devices.remove(0);
     let orig = d.port.bytes()?;
     assert!(d.ready);
-    assert!(!e.switch(d, &d.id, false, false)?.changed);
+    assert!(!e.switch(d, &d.id, false)?.changed);
     assert!(!e.home.exists());
-    assert!(!e.state()?.auto_restart);
-    e.set_restart(true)?;
-    let out = e.switch(d, "375f0497", false, false)?;
+    let out = e.switch(d, "375f0497", false)?;
     assert!(out.changed);
-    assert_eq!(out.code(), 3);
-    assert_eq!(fake.restarts.get(), 1);
+    assert!(out.message.contains("手动重新插拔"));
     let dir = e.backups(&d.serial);
     let path = fs::read_dir(&dir)?.next().unwrap()?.path();
     assert_eq!(fs::read(path)?, orig);
@@ -112,29 +59,23 @@ fn switch_backup_preserve_and_undo() -> Result<()> {
         now,
         String::from_utf8(orig.clone())?.replace("1af12ab4", "375f0497")
     );
-    assert!(e.switch(d, "1af12ab7", false, false).is_err());
-    assert_eq!(fake.restarts.get(), 1);
-    e.set_restart(false)?;
+    assert!(e.switch(d, "1af12ab7", false).is_err());
     let after = &e.state()?.devices.remove(0);
     assert_eq!(after.undo_id, d.id);
     fs::write(d.port.path(), now.replace("rate=2M", "rate=1M"))?;
-    assert_eq!(
-        e.switch(after, &after.undo_id, true, false)?.restart,
-        "disabled"
-    );
-    assert_eq!(fake.restarts.get(), 1);
+    let reverted = e.switch(after, &after.undo_id, true)?;
+    assert!(reverted.changed);
+    assert!(reverted.message.contains("手动重新插拔"));
     assert_eq!(
         String::from_utf8(d.port.bytes()?)?,
         String::from_utf8(orig)?.replace("rate=2M", "rate=1M")
     );
     assert_eq!(e.state()?.devices[0].undo_id, "375f0497");
-    e.set_restart(true)?;
-    assert!(e.state()?.auto_restart);
     Ok(())
 }
 
 #[test]
-fn no_probe_for_profile_edits_or_preferences() -> Result<()> {
+fn no_probe_for_profile_edits() -> Result<()> {
     let (tmp, h) = setup()?;
     let e = Engine {
         home: tmp.path().join("state"),
@@ -142,26 +83,22 @@ fn no_probe_for_profile_edits_or_preferences() -> Result<()> {
     };
     e.edit("自定义", Some("FFFFFFFF"))?;
     e.edit("自定义", None)?;
-    e.set_restart(false)?;
-    e.set_restart(true)?;
     assert_eq!(h.calls.get(), 0);
     Ok(())
 }
 
 #[test]
-fn machine_mode_never_launches_uac() -> Result<()> {
-    let (tmp, h) = setup()?;
+fn disconnect_after_backup_blocks_write() -> Result<()> {
+    let (tmp, mut h) = setup()?;
+    h.break_at = 4;
     let e = Engine {
         home: tmp.path().join("state"),
         host: &h,
     };
-    e.set_restart(true)?;
     let d = e.state()?.devices.remove(0);
-    let out = e.unattended(&d, "375f0497", false)?;
-    assert_eq!(out.restart, "disabled");
-    assert!(out.changed);
-    assert_eq!(h.restarts.get(), 0);
-    assert!(e.state()?.auto_restart);
+    let before = d.port.bytes()?;
+    assert!(e.switch(&d, "375f0497", false).is_err());
+    assert_eq!(d.port.bytes()?, before);
     Ok(())
 }
 
@@ -197,13 +134,12 @@ fn deny_duplicate_slave_wired_readonly_invalid_marker() -> Result<()> {
         let data = format!("[base]\naddr=12345678\nmode={mode}\n");
         fs::write(&f, &data)?;
         let d = e.state()?.devices.remove(0);
-        assert!(e.switch(&d, "375f0497", false, false).is_err());
+        assert!(e.switch(&d, "375f0497", false).is_err());
         assert_eq!(fs::read(&f)?, data.as_bytes());
     }
     fs::write(&f, orig)?;
     fs::write(h.ports[0].root.join("README.TXT"), "other")?;
     assert!(!e.state()?.devices[0].ready);
-    assert_eq!(h.restarts.get(), 0);
     Ok(())
 }
 
@@ -218,7 +154,7 @@ fn fail_closed_at_every_recheck() -> Result<()> {
         };
         let d = &e.state()?.devices.remove(0);
         let before = d.port.bytes()?;
-        let err = e.switch(d, "1af12ab7", false, false).unwrap_err();
+        let err = e.switch(d, "1af12ab7", false).unwrap_err();
         if step < 5 {
             assert_eq!(d.port.bytes()?, before);
         } else {
@@ -228,7 +164,6 @@ fn fail_closed_at_every_recheck() -> Result<()> {
                 Some("1af12ab4".into())
             );
         }
-        assert_eq!(h.restarts.get(), 0);
     }
     Ok(())
 }
@@ -242,17 +177,14 @@ fn block_unsaved_target_failed_backup_and_parallel_writer() -> Result<()> {
     };
     let d = &e.state()?.devices.remove(0);
     let old = d.port.bytes()?;
-    assert!(e.switch(d, "11223344", false, false).is_err());
-    assert!(e.switch(d, "375f0497", false, true).is_err());
-    assert!(e.cycle(d).is_err());
-    assert!(e.switch(d, "375f0497", true, false).is_err());
+    assert!(e.switch(d, "11223344", false).is_err());
+    assert!(e.switch(d, "375f0497", true).is_err());
     {
         let _held = files::session_lock(&e.home)?;
-        assert!(e.switch(d, "1af12ab7", false, false).is_err());
+        assert!(e.switch(d, "1af12ab7", false).is_err());
     }
     fs::write(e.home.join("backups"), "unavailable")?;
-    assert!(e.switch(d, "1af12ab7", false, false).is_err());
+    assert!(e.switch(d, "1af12ab7", false).is_err());
     assert_eq!(d.port.bytes()?, old);
-    assert_eq!(h.restarts.get(), 0);
     Ok(())
 }

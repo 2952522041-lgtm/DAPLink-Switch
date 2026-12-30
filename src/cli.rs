@@ -21,20 +21,17 @@ pub const HELP: &str = concat!(
   dap set 名称              按名称、序号或已保存的 ID 切换
   dap remove 名称           删除自定义预设
   dap undo                  撤销最近一次切换，只改地址
-  dap restart on|off        设置 Windows 自动重启
-  dap cycle                 尝试循环当前主机的 USB 端口，不改 ID
-  dap central --cycle       写入后尝试循环该端口，需管理员终端
   dap gui                   图形选择器
   dap --demo central        临时离线演示，不访问 USB
 
   --serial 序列号, -s       指定唯一主机
   --expect 当前ID           仅当配置仍匹配时执行切换或撤销
   --native, -n              Linux 直接访问已挂载的配置盘
-  --json                    非交互 JSON 输出，不触发自动重启授权
+  --json                    非交互 JSON 输出
   --version, -V             版本
   --help, -h                帮助
 
-请先停止调试、烧录和串口通信。默认手动重新上电。USB 重连无法确认无线目标。
+请先停止调试、烧录和串口通信。写入后请手动重新插拔主机并核对目标板。
 安装  cargo install --path . --locked
 卸载  cargo uninstall daplink-switch
 "
@@ -58,7 +55,6 @@ pub struct Options {
     pub native: bool,
     pub command: String,
     json: bool,
-    cycle: bool,
     expected: Option<String>,
     pub(crate) serial: Option<String>,
     values: Vec<String>,
@@ -73,7 +69,6 @@ impl Options {
                 "--demo" => opts.demo = true,
                 "--native" | "-n" => opts.native = true,
                 "--json" => opts.json = true,
-                "--cycle" => opts.cycle = true,
                 "--expect" => {
                     ensure!(opts.expected.is_none(), "--expect 请只指定一次。");
                     opts.expected = Some(config::address(args.next().context("缺少预期 ID。")?)?);
@@ -107,32 +102,25 @@ impl Options {
         };
         opts.command = command.to_ascii_lowercase();
         let n = opts.values.len();
-        let valid=match opts.command.as_str() {
-            "status"|"list"|"undo"|"cycle"=>n==0,
-            "menu"|"gui"|"tui"=>n==0 && !opts.json,
-            "restart"=>opts.serial.is_none() && n==1 && matches!(opts.values[0].as_str(),"on"|"off"),
-            "remove"=>opts.serial.is_none() && n==1,
-            "add"=>opts.serial.is_none() && n==2,
-            "set"=>n==1,
-            "install"|"uninstall"=>anyhow::bail!("请用 cargo install --path . --locked 安装，用 cargo uninstall daplink-switch 卸载。"),
-            _=>{
-                opts.values.insert(0,command);
-                opts.command="set".into();
-                n==0
+        let valid = match opts.command.as_str() {
+            "status" | "list" | "undo" => n == 0,
+            "menu" | "gui" | "tui" => n == 0 && !opts.json,
+            "remove" => opts.serial.is_none() && n == 1,
+            "add" => opts.serial.is_none() && n == 2,
+            "set" => n == 1,
+            "install" | "uninstall" => anyhow::bail!(
+                "请用 cargo install --path . --locked 安装，用 cargo uninstall daplink-switch 卸载。"
+            ),
+            _ => {
+                opts.values.insert(0, command);
+                opts.command = "set".into();
+                n == 0
             }
         };
         ensure!(valid, "参数不正确，请用 dap --help 查看。");
         ensure!(
             opts.expected.is_none() || matches!(opts.command.as_str(), "set" | "undo"),
             "--expect 只能用于切换目标或撤销。"
-        );
-        ensure!(
-            !opts.cycle || matches!(opts.command.as_str(), "set" | "undo"),
-            "--cycle 只能跟在切换目标或 undo 后面。"
-        );
-        ensure!(
-            !(opts.native || opts.demo) || (!opts.cycle && opts.command != "cycle"),
-            "离线演示和 Linux 原生模式不支持端口循环。"
         );
         Ok(opts)
     }
@@ -151,12 +139,12 @@ impl Options {
             println!(
                 "{}",
                 serde_json::json!({"Ok":true,"Changed":reply.changed,
-                "Message":reply.message,"RestartStatus":reply.restart,"RadioVerified":false,"State":state})
+                "Message":reply.message,"RadioVerified":false,"State":state})
             );
         } else if !reply.message.is_empty() {
             println!("{}", clean(&reply.message));
         }
-        Ok(reply.code())
+        Ok(0)
     }
 
     pub fn execute(&self, e: &Engine) -> Result<u8> {
@@ -165,18 +153,14 @@ impl Options {
         if cmd == "tui" {
             return crate::tui::run(crate::tui::Source::Local(e), self.serial.as_deref());
         }
-        if matches!(cmd, "add" | "remove" | "restart") {
+        if matches!(cmd, "add" | "remove") {
             #[cfg(windows)]
             let _gate = if !self.demo {
                 Some(crate::windows::lock()?)
             } else {
                 None
             };
-            let note = match cmd {
-                "add" => e.edit(&args[0], Some(&args[1]))?,
-                "remove" => e.edit(&args[0], None)?,
-                _ => e.set_restart(args[0] == "on")?,
-            };
+            let note = e.edit(&args[0], args.get(1).map(String::as_str))?;
             // A local-only edit never starts a USB scan, even with --json.
             return self.report(note, None);
         }
@@ -233,12 +217,6 @@ impl Options {
                 expected
             );
         }
-        if cmd == "cycle" {
-            #[cfg(windows)]
-            let _gate = crate::windows::lock()?;
-            let outcome = e.cycle(d)?;
-            return self.report(outcome, None);
-        }
         let text = if menu {
             if gui {
                 let mut items: Vec<_> = state
@@ -262,10 +240,8 @@ impl Options {
                     d.id,
                     if self.demo {
                         "离线演示"
-                    } else if state.auto_restart {
-                        "切换前请停止调试，将请求重启"
                     } else {
-                        "请先停止调试"
+                        "请先停止调试，写入后手动重新插拔主机"
                     }
                 );
                 let Some(i) = crate::picker::choose(&prompt, &items)? else {
@@ -300,17 +276,8 @@ impl Options {
         let target = target(&state, d, &text, undo)?;
         if !self.demo && !self.json && d.id != target && io::stderr().is_terminal() {
             eprintln!(
-                "主机 {}   {} → {}   {}",
-                d.serial,
-                d.id,
-                target,
-                if self.cycle {
-                    "写入后尝试循环探针的 USB 端口。"
-                } else if state.auto_restart {
-                    "写入后将请求 Windows 重启此探针。"
-                } else {
-                    "切换后请重新上电。"
-                }
+                "主机 {}   {} → {}   写入后请手动重新插拔主机。",
+                d.serial, d.id, target
             );
         }
         #[cfg(windows)]
@@ -319,11 +286,7 @@ impl Options {
         } else {
             None
         };
-        let mut reply = if self.json && !self.cycle {
-            e.unattended(d, target, undo)?
-        } else {
-            e.switch(d, target, undo, self.cycle)?
-        };
+        let mut reply = e.switch(d, target, undo)?;
         let updated = if self.json {
             match self.state(e) {
                 Ok(s) => Some(s),
@@ -358,12 +321,10 @@ fn ask(prompt: &str) -> Result<String> {
 
 fn show(e: &Engine, state: &State) {
     let label = e.host.label();
-    let note = if label == "离线演示" {
+    let note = if e.host.is_demo() {
         "不会访问 USB"
-    } else if state.auto_restart {
-        "切换后请求自动重启"
     } else {
-        "手动重新上电"
+        "写入后请手动重新插拔主机"
     };
     println!("DAPLink  ·  {label}  ·  {note}\n");
     if state.devices.is_empty() {

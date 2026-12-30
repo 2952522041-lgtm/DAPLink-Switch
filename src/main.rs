@@ -8,8 +8,6 @@ mod engine;
 mod files;
 mod picker;
 mod profiles;
-#[cfg(any(windows, test))]
-mod restart;
 mod tui;
 #[cfg(windows)]
 mod windows;

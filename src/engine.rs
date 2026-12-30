@@ -31,7 +31,6 @@ pub struct Device {
 pub struct State {
     pub profiles: Vec<Profile>,
     pub devices: Vec<Device>,
-    pub auto_restart: bool,
     pub warning: String,
 }
 
@@ -39,21 +38,12 @@ pub struct State {
 pub struct Outcome {
     pub message: String,
     pub changed: bool,
-    pub restart: &'static str,
 }
 impl Outcome {
     pub fn note(msg: impl Into<String>) -> Self {
         Self {
             message: msg.into(),
             changed: false,
-            restart: "none",
-        }
-    }
-    pub fn code(&self) -> u8 {
-        if matches!(self.restart, "none" | "manual" | "disabled" | "reconnected") {
-            0
-        } else {
-            3
         }
     }
 }
@@ -61,17 +51,8 @@ impl Outcome {
 pub trait Host {
     fn scan(&self) -> Result<Vec<Port>>;
     fn label(&self) -> &'static str;
-    fn can_restart(&self) -> bool {
+    fn is_demo(&self) -> bool {
         false
-    }
-    fn plan_cycle(&self, _: &Port) -> Result<()> {
-        anyhow::bail!("单端口循环仅在 Windows 管理 USB 时可用。")
-    }
-    fn cycle(&self, _: &Port, _: &[u8]) -> (&'static str, String) {
-        ("skipped", "此平台不支持单端口循环。".into())
-    }
-    fn after_write(&self, _port: &Port, _bytes: &[u8]) -> (&'static str, String) {
-        ("manual", "请先卸载配置盘，再重新插拔探针。".into())
     }
 }
 
@@ -88,8 +69,8 @@ impl Host for Demo {
     fn label(&self) -> &'static str {
         "离线演示"
     }
-    fn after_write(&self, _: &Port, _: &[u8]) -> (&'static str, String) {
-        ("manual", "仅更新了临时副本，没有访问 USB。".into())
+    fn is_demo(&self) -> bool {
+        true
     }
 }
 impl Demo {
@@ -110,30 +91,6 @@ pub struct Engine<'a> {
 impl Engine<'_> {
     fn backups(&self, sn: &str) -> PathBuf {
         self.home.join("backups").join(sn)
-    }
-    fn enabled(&self) -> Result<bool> {
-        Ok(self.host.can_restart() && self.home.join("rust-usb-restart.on").try_exists()?)
-    }
-    pub fn set_restart(&self, on: bool) -> Result<Outcome> {
-        ensure!(
-            self.host.can_restart(),
-            "仅 Windows 管理 USB 时支持自动重启。"
-        );
-        let _lock = files::session_lock(&self.home)?;
-        let path = self.home.join("rust-usb-restart.on");
-        if on {
-            if !path.try_exists()? {
-                fs::File::create_new(path)?.sync_all()?;
-            }
-            Ok(Outcome::note(
-                "已开启 Windows 设备重启，不保证断电或切换无线目标。",
-            ))
-        } else {
-            if path.try_exists()? {
-                fs::remove_file(path)?;
-            }
-            Ok(Outcome::note("已关闭自动重启。切换后请重新插拔。"))
-        }
     }
     pub fn edit(&self, name: &str, id: Option<&str>) -> Result<Outcome> {
         let _lock = files::session_lock(&self.home)?;
@@ -190,7 +147,6 @@ impl Engine<'_> {
         Ok(State {
             profiles,
             devices,
-            auto_restart: self.enabled()?,
             warning,
         })
     }
@@ -205,43 +161,7 @@ impl Engine<'_> {
         p.verify_marker()
     }
 
-    pub fn cycle(&self, d: &Device) -> Result<Outcome> {
-        ensure!(
-            d.ready && d.serial == d.port.serial && config::serial_ok(&d.serial),
-            "无法确认可写主机。"
-        );
-        let _lock = files::session_lock(&self.home)?;
-        let p = &d.port;
-        self.confirm(p)?;
-        let raw = p.bytes()?;
-        let current = config::parse(&raw)?;
-        ensure!(
-            current.id == d.id && current.mode == "master",
-            "配置已变化，已取消。"
-        );
-        self.host.plan_cycle(p)?;
-        let (restart, message) = self.host.cycle(p, &raw);
-        Ok(Outcome {
-            changed: false,
-            restart,
-            message,
-        })
-    }
-    pub fn switch(&self, d: &Device, target: &str, undo: bool, cycle: bool) -> Result<Outcome> {
-        self.switch_impl(d, target, undo, cycle, true)
-    }
-    /// A machine-readable request must never wait for an interactive UAC prompt.
-    pub fn unattended(&self, d: &Device, target: &str, undo: bool) -> Result<Outcome> {
-        self.switch_impl(d, target, undo, false, false)
-    }
-    fn switch_impl(
-        &self,
-        d: &Device,
-        target: &str,
-        undo: bool,
-        cycle: bool,
-        prompt: bool,
-    ) -> Result<Outcome> {
+    pub fn switch(&self, d: &Device, target: &str, undo: bool) -> Result<Outcome> {
         let target = config::address(target)?;
         let p = &d.port;
         ensure!(
@@ -250,7 +170,9 @@ impl Engine<'_> {
             d.issue
         );
         if d.id == target {
-            return Ok(Outcome::note(format!("当前已是 {target}，未写入或重启。")));
+            return Ok(Outcome::note(format!(
+                "当前配置已是 {target}，未重复写入。"
+            )));
         }
         let _lock = files::session_lock(&self.home)?;
         let dir = self.backups(&p.serial);
@@ -265,11 +187,7 @@ impl Engine<'_> {
                 "该地址尚未保存。"
             );
         }
-        let restart = prompt && self.enabled()?;
         self.confirm(p)?;
-        if cycle {
-            self.host.plan_cycle(p)?;
-        }
         let old = p.bytes()?;
         let cfg = config::parse(&old)?;
         ensure!(
@@ -305,20 +223,16 @@ impl Engine<'_> {
             )
         })?;
 
-        let (status, text) = if cycle {
-            self.host.cycle(p, &expected)
-        } else if self.host.can_restart() && !restart {
-            (
-                "disabled",
-                "请重新插拔主机使配置生效。无线目标尚未确认。".into(),
-            )
+        let text = if self.host.is_demo() {
+            "仅更新了临时副本，没有访问 USB。"
+        } else if cfg!(windows) {
+            "请手动重新插拔主机，再核对目标板。"
         } else {
-            self.host.after_write(p, &expected)
+            "请先卸载配置盘，再手动重新插拔主机。"
         };
         Ok(Outcome {
             changed: true,
             message: format!("已写入并校验 {target}。{text}"),
-            restart: status,
         })
     }
 }

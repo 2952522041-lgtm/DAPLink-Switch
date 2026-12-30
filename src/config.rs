@@ -21,6 +21,15 @@ pub fn serial_ok(s: &str) -> bool {
     (8..=32).contains(&s.len()) && s.bytes().all(|x| x.is_ascii_hexdigit())
 }
 
+#[cfg(any(windows, test))]
+pub fn usb_parent_serial(id: &str) -> Option<String> {
+    let upper = id.to_ascii_uppercase();
+    let serial = upper
+        .strip_prefix(r"USB\VID_FAED&PID_4874\")
+        .or_else(|| upper.strip_prefix(r"USB\VID_FAED&PID_4873\"))?;
+    serial_ok(serial).then(|| serial.to_owned())
+}
+
 pub fn marker(data: &[u8]) -> bool {
     let prefix = b"Horco CMSIS-DAP V208";
     data.get(..prefix.len())
@@ -103,6 +112,25 @@ pub fn parse(raw: &[u8]) -> Result<Config> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_exact_physical_instance() {
+        for id in [
+            r"USB\VID_FAED&PID_4874&MI_00\AABBCCDD",
+            r"USBSTOR\VID_FAED&PID_4874\AABBCCDD",
+            r"USB\VID_FAED&PID_4872\AABBCCDD",
+            r"USB\VID_FAED&PID_4873\*",
+            r"USB\VID_FAED&PID_4874\AABBCCDD EXTRA",
+            r"USB\ROOT_HUB30\AABBCCDD",
+        ] {
+            assert!(usb_parent_serial(id).is_none());
+        }
+        for pid in ["4873", "4874"] {
+            let id = format!(r"usb\vid_faed&pid_{pid}\aabbccdd");
+            assert_eq!(usb_parent_serial(&id).as_deref(), Some("AABBCCDD"));
+        }
+    }
+
     #[test]
     fn preserve_offsets_and_non_utf8() {
         let mut data = b"\xef\xbb\xbf# \xff 11223344\r\n[ Base ] ; x\n  mode = MASTER\r ADDR = 11223344  # abc\r[advance]\r\naddr=ffffffff\nrate=2M\nesp_down=enable".to_vec();

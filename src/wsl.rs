@@ -16,6 +16,17 @@ fn invoke(file: &Path, args: &[String], menu: bool) -> Result<u8> {
         file.is_absolute() && file.is_file(),
         "请将 DAP_WINDOWS_EXE 设为 Windows 版 dap.exe 的绝对 Linux 路径。"
     );
+    // A stale Windows helper can perform operations this build no longer offers.
+    let version = Command::new(file)
+        .arg("--version")
+        .output()
+        .context("无法检查 Windows 版 dap.exe 的版本。")?;
+    ensure!(
+        version.status.success()
+            && String::from_utf8_lossy(&version.stdout).trim()
+                == concat!("daplink-switch ", env!("CARGO_PKG_VERSION"), " (windows)"),
+        "Windows 版 dap.exe 版本不匹配，请同步更新。"
+    );
     let mut cmd = Command::new(file);
     cmd.args(args);
     // A console inherited across WSL interop may be reported as a pipe.
@@ -27,7 +38,7 @@ fn invoke(file: &Path, args: &[String], menu: bool) -> Result<u8> {
         .code()
         .context("Windows 组件中断。请先核对配置，勿重复操作。")?;
     ensure!(
-        (0..=3).contains(&code),
+        matches!(code, 0 | 2),
         "Windows 组件退出异常（{code}），请先核对配置。"
     );
     Ok(code as u8)
@@ -110,13 +121,6 @@ pub fn forward(args: &[String], menu: bool) -> Result<u8> {
             .context(hint)?
             .join(".cargo/bin/dap.exe");
         ensure!(exe.is_file(), "{hint}");
-        let output = Command::new(&exe).arg("--version").output().context(hint)?;
-        ensure!(
-            output.status.success()
-                && String::from_utf8_lossy(&output.stdout).trim()
-                    == concat!("daplink-switch ", env!("CARGO_PKG_VERSION"), " (windows)"),
-            "Windows 版 dap.exe 版本不匹配，请同步更新。"
-        );
         invoke(&exe, args, menu)
     }
 }
@@ -127,23 +131,35 @@ mod tests {
     #[test]
     fn forwarding_is_literal_and_ephemeral() -> Result<()> {
         let tmp = tempfile::Builder::new().prefix("中文 空间").tempdir()?;
-        let fake = br#"#!/bin/sh
-test "$#" = 3 && test "$1" = 'add' && test "$2" = 'this is one' && test "$3" = '0123ABCD' || exit 2
-exit 3
-"#;
+        let helper = |body: &str| {
+            let version = env!("CARGO_PKG_VERSION");
+            format!(
+                r#"#!/bin/sh
+if test "$1" = --version; then
+  echo 'daplink-switch {version} (windows)'
+  exit 0
+fi
+{body}
+"#
+            )
+        };
+        let fake = helper(
+            r#"test "$#" = 3 && test "$1" = 'add' && test "$2" = 'this is one' && test "$3" = '0123ABCD' || exit 1
+exit 2"#,
+        );
         assert_eq!(
             bundled(
                 tmp.path(),
-                fake,
+                fake.as_bytes(),
                 &["add".into(), "this is one".into(), "0123ABCD".into()],
                 false
             )?,
-            3
+            2
         );
-        assert_eq!(
-            bundled(tmp.path(), b"#!/bin/sh\ntest \"$1\" = menu\n", &[], true)?,
-            0
-        );
+        let menu = helper(r#"test "$1" = menu"#);
+        assert_eq!(bundled(tmp.path(), menu.as_bytes(), &[], true)?, 0);
+        let stale = b"#!/bin/sh\necho 'daplink-switch 0.0.0 (windows)'\n";
+        assert!(bundled(tmp.path(), stale, &[], false).is_err());
         assert_eq!(fs::read_dir(tmp.path())?.count(), 0);
         Ok(())
     }
