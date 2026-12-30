@@ -146,7 +146,7 @@ fn options_on_both_sides_never_override_a_selector_or_precondition() {
 fn config_prints_the_path_creates_a_template_and_never_overwrites() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("测试 用户");
-    let path = home.join(".daplink-switch/config.toml");
+    let path = home.join(".daplink-switch").join("config.toml");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_dap"));
     cmd.env(if cfg!(windows) { "USERPROFILE" } else { "HOME" }, &home)
         .env("WSL_INTEROP", "/run/WSL/test")
