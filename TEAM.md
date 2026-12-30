@@ -34,6 +34,12 @@ uv run --no-project python -B -m unittest discover -s tests
 
 自动化测试只使用临时配置和模拟设备。实机测试需确认设备识别、写入和撤销结果，并在手动重新插拔后核对无线目标。WSL 2 中需另行验证 USB 转发和配置盘挂载。
 
+Linux 挂载测试使用临时的 sysfs、挂载表和模拟命令，不会调用 `sudo`。按[配置盘挂载说明](docs/reference.md#linux-和-wsl-2-挂载配置盘)做实机验收时，检查以下场景。
+
+- 未挂载时，`dap status --json` 只给出提示，TUI 可在另一个终端运行 `dap mount` 后按 R 刷新。
+- 多支探针需用 `--serial` 选择挂载对象。重复挂载应复用现有盘。由其他工具挂载的盘不可由 `dap unmount` 卸载。
+- 切换后卸载、重新插拔。WSL 2 再次转发并挂载后，核对配置与撤销结果。检查预设和备份是否位于当前用户的 `~/.daplink-switch/`。
+
 Windows 上可另行构建无黑框桌面程序。请单独指定输出目录，避免覆盖默认的命令行程序。桌面启动测试只用模拟数据，自动点选 Central、撤销并关闭窗口。
 
 ```powershell
@@ -49,7 +55,8 @@ pwsh -NoProfile -File tests/windows-launch.ps1 -Path dist/DAPLinkSwitch.exe
 | `src/config.rs`、`src/files.rs` | 字节级解析、文件访问、锁和备份 |
 | `src/engine.rs`、`src/profiles.rs` | 安全检查、切换、撤销、预设 |
 | `src/windows.rs` | Windows 配置盘与 USB 主机识别、写入互斥 |
-| `src/linux.rs`、`src/macos.rs` | Linux 与 WSL 2 挂载盘识别、macOS IOKit |
+| `src/linux.rs`、`src/linux/mount.rs` | Linux 与 WSL 2 的 USB 身份识别、配置盘挂载和卸载 |
+| `src/macos.rs` | macOS 挂载盘识别和 IOKit |
 | `src/cli.rs`、`src/tui.rs` | 纯命令行、JSON 接口、交互式终端 |
 | `src/desktop.rs`、`src/desktop/paint.rs`、`src/picker.rs` | Windows 桌面窗口及系统选择器 |
 
@@ -62,7 +69,7 @@ pwsh -NoProfile -File tests/windows-launch.ps1 -Path dist/DAPLinkSwitch.exe
 以 `2.2.1` 为例，实际操作时替换为要发布的新版本。
 
 1. 将 `Cargo.toml` 中的 `[package].version` 改为 `2.2.1`，运行 `cargo check` 同步 `Cargo.lock`。检查锁文件差异，避免带入无关的依赖升级。
-2. 将 [README](README.md) 的发布页链接、链接文字和 Cargo 安装示例同步到 `v2.2.1`。完成[本地检查](#构建与审查)并核对改动。
+2. 将 [README](README.md) 的发布页链接、链接文字和 Cargo 安装示例同步到 `v2.2.1`。首次发布挂载命令时，移除安装段中仅当前源码支持这些命令的提示，保留旧数据迁移链接。完成[本地检查](#构建与审查)并核对改动。
 3. 用下列命令预检标签、提交版本变更并对该提交打标签。确认 `git status --short` 输出为空后再推送。
 
 ```sh

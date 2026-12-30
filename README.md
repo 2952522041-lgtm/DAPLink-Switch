@@ -18,9 +18,20 @@
 cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v2.2.0 --locked --config net.git-fetch-with-cli=true
 ```
 
-- 从源码安装可在仓库根目录运行 `cargo install --path . --locked`。卸载用 `cargo uninstall daplink-switch`。
-- 当前源码在 WSL 2 中直接使用 Linux 版。先用 `usbipd` 转发 USB 设备并挂载配置盘，无需安装 Windows 版。详见 [WSL 配置](docs/reference.md#usb-与平台)。
-- 当前源码将预设和备份保存在 `~/.daplink-switch/`。上面的发布包和 Cargo 示例指向 v2.2.0，该版本在 WSL 中默认调用 Windows 程序，使用旧数据目录。请参阅 [v2.2.0 说明](https://github.com/trident-rm/DAPLink-Switch/blob/v2.2.0/docs/reference.md#usb-与平台)和[升级迁移方法](docs/reference.md#本地数据)。
+从当前源码安装，在仓库根目录运行 `cargo install --path . --locked`。卸载用 `cargo uninstall daplink-switch`。
+
+> [!NOTE]
+> 上面的 ZIP 和 `--tag v2.2.0` 安装的是[已发布版本](https://github.com/trident-rm/DAPLink-Switch/blob/v2.2.0/docs/reference.md#usb-与平台)，该版本在 WSL 中默认调用 Windows 程序。下面的挂载命令需要当前源码。新版统一将预设和备份保存在 `~/.daplink-switch/`，升级时请按需[手动迁移数据](docs/reference.md#本地数据)。
+
+## Linux 和 WSL 2
+
+WSL 2 只需安装 Linux 版。先在 Windows 用 `usbipd` [转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)，再在 WSL 中操作。普通 Linux 直接接入设备即可。
+
+1. 运行 `dap status`。若配置盘尚未挂载，运行 `dap mount`，再用 `dap status` 核对序列号。
+2. 停止调试、烧录和串口通信，运行 `dap tui` 选择目标。
+3. 确认写入成功后，退出界面。用 `dap unmount` 卸载由 `dap` 挂载的盘，其他挂载点用原工具卸载。卸载成功后再手动重新插拔主机。
+
+重新插拔后，在 WSL 中使用前需重新转发。多支探针和挂载权限问题见[配置盘挂载说明](docs/reference.md#linux-和-wsl-2-挂载配置盘)。
 
 ## 切换目标
 
