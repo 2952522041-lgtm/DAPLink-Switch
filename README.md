@@ -51,25 +51,11 @@ dap list
 
 在终端运行 `dap` 或 `dap tui`。**没有连接 Horco 时也可以浏览本地 profile。** 界面约每 2 秒检测设备并重读配置，按 R 可立即刷新。只要配置盘已挂载，接入设备后无需重启程序。
 
-想先试一遍切换和撤销，可以运行 `dap tui --demo-multi`。按 Tab 选中第一台模拟主机，再按 ↓ 预览 Central。此时还没有写入。
+运行 `dap tui --demo-multi` 试一遍切换和撤销。按 **Tab** 选中第一台模拟主机，再按 **↓** 预览 Central。对照「当前」和「目标」两行，地址将从 `1af12ab4` 变为 `375f0497`，速率仍为 `2M`。此时还没有写入。
 
-```text
-DAPLink  /  离线演示  ·  自动检测 2s
-› 1-1  trident  1af12ab4 2M  SN 0000DEAD
-  1-2  未匹配  1af12ab4 500K  SN 0000DEAD
-FAED:4873  SN 0000DEAD  Bus 1-1
-── Profile · 离线演示 ───────────────────────────────────────
-  Trident                1af12ab4 2M   共享 当前  trident
-› Central                375f0497 2M   共享       central
-  Tele                   1af12ab7 2M   共享       tele
-[central]  共享 #2
-预览  1af12ab4 2M → 375f0497 2M
-模拟设备，不会访问 USB。
-↑↓ 预览    Enter 应用    U 撤销
-Tab 换主机  P 导入  R 刷新  Q 退出
-```
+![80×24 终端中的双机演示。选中 Bus 1-1，预览从 Trident 切换到 Central，另一台主机保持 500K。](docs/tui.png)
 
-按 Enter 应用，再按 U 撤销。演示只修改临时副本，不访问真实 USB 设备。更多按键见[交互界面](docs/reference.md#交互界面)。
+按 **Enter** 应用，再按 **U** 撤销。演示只修改临时副本，不访问真实 USB 设备。更多按键见[交互界面](docs/reference.md#交互界面)。
 
 ## Linux 和 WSL 2
 

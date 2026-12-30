@@ -1,0 +1,274 @@
+use super::*;
+use crate::engine::{Demo, Engine};
+use crate::tui::paste::Page;
+use crossterm::event::KeyCode;
+
+#[test]
+fn widths_controls_and_long_diagnostics() {
+    assert_eq!(clip("探针 1234", 5), "探针…");
+    assert_eq!(clip("ab\x1bcd", 9), "ab�cd");
+    let symbols = "⚙️".repeat(12);
+    assert!(clip(&symbols, 9).width() <= 9);
+    assert!(wrap(&symbols, 10, 3).iter().all(|s| s.width() <= 10));
+    let text = "已写入并校验 375f0497。请先卸载配置盘，再手动重新插拔主机。";
+    assert_eq!(
+        wrap(text, 38, 2),
+        [
+            "已写入并校验 375f0497。",
+            "请先卸载配置盘，再手动重新插拔主机。"
+        ]
+    );
+    assert_eq!(wrap(text, 86, 2), [text]);
+    assert!(wrap(&"长".repeat(150), 39, 3)
+        .iter()
+        .all(|s| s.width() <= 39));
+}
+
+#[test]
+fn narrow_import_page_wraps_the_full_link_and_keeps_exit_visible() {
+    let source = crate::profiles::Subscription {
+        repo: format!("{}/{}", "a".repeat(100), "b".repeat(100)),
+        issue: u64::MAX,
+    };
+    let url = source.url();
+    let mut page = Page::new(source, Some("无法连接 GitHub。".into()));
+    let lines = paste_layout(&mut page, false, 38, 13);
+    let text: String = lines.iter().map(|line| line.text.as_str()).collect();
+    assert!(text.contains(&url));
+    assert!(text.contains("等待粘贴") && text.contains("F2"));
+    assert!(lines.last().unwrap().text.contains("↑↓"));
+    page.scroll = usize::MAX;
+    let end = paste_layout(&mut page, false, 38, 13);
+    assert!(end
+        .iter()
+        .any(|line| line.text.contains("替换全部共享配置")));
+    for screen in [lines, end] {
+        assert!(screen.len() <= 13);
+        assert!(screen.iter().all(|line| line.text.width() <= 38));
+        assert!(screen.last().unwrap().text.contains("Esc 取消"));
+    }
+}
+
+#[test]
+fn first_run_and_all_current_rows_fit_the_terminal() -> anyhow::Result<()> {
+    let mut screen = Screen::default();
+    let lines = layout(&screen, "Linux", 38, 13);
+    assert!(lines.iter().any(|l| l.text.contains("暂无可用的 profile")));
+    assert!(lines.iter().any(|l| l.text.contains("S 同步")));
+    assert!(lines.iter().all(|l| l.text.width() <= 38));
+
+    let dir = tempfile::tempdir()?;
+    let demo = Demo::create(dir.path())?;
+    let engine = Engine {
+        home: dir.path().join("state"),
+        host: &demo,
+    };
+    let local = crate::profiles::Store::new(&engine.home).local;
+    std::fs::write(
+        local,
+        format!(
+            "{}{}",
+            crate::profiles::DEMO,
+            crate::profiles::DEMO.replace("2M", "keep")
+        ),
+    )?;
+    let mut state = engine.state()?;
+    state.synced_at = Some("2026-12-30T12:00:00Z".into());
+    screen.view.update(state);
+    let lines = layout(&screen, "Linux", 88, 36);
+    let current: Vec<_> = lines.iter().filter(|l| l.text.ends_with("当前")).collect();
+    assert_eq!(current.len(), 3);
+    assert!(current[0].text.contains("共享"));
+    assert!(current[1].text.contains("本地"));
+    assert!(current[2].text.contains("keep"));
+    assert!(lines
+        .iter()
+        .any(|l| l.text.contains("同步 2026-12-30T12:00:00Z")));
+    assert_eq!(lines.iter().filter(|l| l.base == FOCUS).count(), 1);
+    assert!(screen.view.action(false).is_err());
+    Ok(())
+}
+
+#[test]
+fn narrow_screen_shows_rate_only_change_and_keep() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let demo = Demo::multiple(dir.path())?;
+    let engine = Engine {
+        home: dir.path().join("state"),
+        host: &demo,
+    };
+    let mut state = engine.state()?;
+    state.profiles[2].rate = "keep".into();
+    state.profiles[2].description = "很长的说明".repeat(40);
+    state.warning = "很长的诊断信息".repeat(60);
+    let mut screen = Screen::default();
+    screen.view.update(state);
+    let v = &mut screen.view;
+    v.navigate(KeyCode::Tab);
+    v.navigate(KeyCode::Tab);
+    v.navigate(KeyCode::Home);
+    let lines = layout(&screen, "Windows USB", 38, 13);
+    let active = lines.iter().position(|l| l.text.contains("1-2")).unwrap();
+    assert!(lines[active].text.ends_with("1af12ab4 500K"));
+    assert!(lines[active + 1].text.ends_with("1af12ab4 2M"));
+    assert!(lines[active + 1].text.contains("目标"));
+    screen.view.navigate(KeyCode::Up);
+    assert!(fits((40, 13)));
+    assert!(!fits((40, 12)));
+    assert!(!fits((39, 13)));
+    for height in 13..=32 {
+        let lines = layout(&screen, "Windows USB", 38, height);
+        assert!(lines.len() <= height);
+        assert!(lines
+            .iter()
+            .any(|l| l.base == FOCUS && l.text.contains("Tele")));
+        assert!(lines.iter().any(|l| l.text.ends_with("1af12ab7 500K 保持")));
+        assert!(lines.iter().any(|l| l.text.contains("1-2")));
+        assert!(lines.last().unwrap().text.contains("Q 退出"));
+    }
+    Ok(())
+}
+
+fn two_hosts() -> anyhow::Result<Screen> {
+    let dir = tempfile::tempdir()?;
+    let demo = Demo::multiple(dir.path())?;
+    let mut screen = Screen {
+        demo: true,
+        ..Screen::default()
+    };
+    screen.view.update(
+        Engine {
+            home: dir.path().join("state"),
+            host: &demo,
+        }
+        .state()?,
+    );
+    Ok(screen)
+}
+
+#[test]
+fn primary_shortcut_tracks_device_selection_preview_and_undo() -> anyhow::Result<()> {
+    let mut screen = two_hosts()?;
+    assert_eq!(bars::next_key(&screen), "Tab");
+    screen.view.navigate(KeyCode::Tab);
+    assert_eq!(bars::next_key(&screen), "↑↓");
+    screen.view.navigate(KeyCode::Down);
+    assert_eq!(bars::next_key(&screen), "Enter");
+    screen.writing = true;
+    assert_eq!(bars::next_key(&screen), "");
+    screen.writing = false;
+    screen.view.clear_preview();
+    let undo = &mut screen.view.state.devices[0].undo;
+    undo.address = Some("0123abcd".into());
+    undo.rate = Some("500K".into());
+    assert_eq!(bars::next_key(&screen), "U");
+    let lines = layout(&screen, "离线演示", 76, 24);
+    assert!(lines[5].text.contains("撤销") && lines[5].text.contains("0123abcd"));
+    assert!(lines[5].text.ends_with("500K"));
+    Ok(())
+}
+
+#[test]
+fn double_spaced_profiles_scroll_without_displacing_the_comparison() -> anyhow::Result<()> {
+    let mut screen = two_hosts()?;
+    screen.view.navigate(KeyCode::Tab);
+    screen.view.navigate(KeyCode::Down);
+    let lines = layout(&screen, "离线演示", 76, 24);
+    assert!(lines[4].text.contains("Bus 1-1") && lines[4].text.contains("当前"));
+    assert!(lines[5].text.contains("目标") && lines[5].text.contains("Central"));
+    assert!(lines[7].text.contains("Bus 1-2") && lines[7].text.contains("500K"));
+    assert!(lines[11].text.contains("2 / 3"));
+    assert!(lines[15].base == FOCUS && lines[15].text.contains("Central"));
+    assert!(lines[21].text.contains("仅地址变化"));
+    assert!(lines[23].text.contains("Q 退出"));
+    for i in [4, 5, 7, 13, 15, 17] {
+        let column = lines[i]
+            .text
+            .find("1af1")
+            .or_else(|| lines[i].text.find("375f"))
+            .unwrap();
+        assert_eq!(lines[i].text[..column].width(), 42);
+    }
+
+    let profiles = &mut screen.view.state.profiles;
+    *profiles = profiles
+        .iter()
+        .cycle()
+        .take(200)
+        .cloned()
+        .enumerate()
+        .map(|(i, mut p)| {
+            p.index = i + 1;
+            p.name = format!("调试台 {}", i + 1);
+            p
+        })
+        .collect();
+    screen.view.navigate(KeyCode::End);
+    let lines = layout(&screen, "离线演示", 76, 24);
+    assert!(lines[11].text.contains("200 / 200"));
+    assert!(lines[13].text.contains("调试台 198"));
+    assert!(lines[14].text.is_empty() && lines[16].text.is_empty());
+    assert!(lines[17].text.contains("调试台 200") && lines[17].base == FOCUS);
+    assert!(lines[5].text.contains("调试台 200"));
+    assert!(lines[23].text.contains("Q 退出"));
+    Ok(())
+}
+
+#[test]
+fn long_fields_never_push_values_or_keys_out_of_the_viewport() -> anyhow::Result<()> {
+    let mut screen = two_hosts()?;
+    screen.demo = false;
+    let state = &mut screen.view.state;
+    state.devices[0].usb.bus_id = "1234-5.6.7.8.9".into();
+    state.devices[0].drive = "/media/测试".repeat(12);
+    state.profiles[1].name = "主机🚀".repeat(12);
+    state.profiles[1].description = "备用主板".repeat(40);
+    state.warning = "长诊断信息。".repeat(50);
+    screen.view.navigate(KeyCode::Tab);
+    screen.view.navigate(KeyCode::Down);
+    for width in 38..=116 {
+        for height in [13, 14, 17, 20, 23, 24, 31] {
+            let lines = layout(&screen, "Windows USB", width, height);
+            assert_eq!(lines.len(), height);
+            for line in &lines {
+                assert!(line.text.width() <= width, "{width}×{height} {}", line.text);
+            }
+            let active = lines.iter().position(|l| l.text.contains("当前")).unwrap();
+            assert!(lines[active].text.contains("1af12ab4"));
+            assert!(lines[active + 1].text.contains("375f0497"));
+            assert!(lines
+                .iter()
+                .any(|l| l.base == FOCUS && l.text.contains("375f0497")));
+            assert!(lines.last().unwrap().text.contains("Q 退出"));
+        }
+    }
+    Ok(())
+}
+
+// On a legacy Windows console, crossterm can bypass the byte buffer and
+// execute cursor commands directly via WinAPI.
+#[cfg(unix)]
+#[test]
+fn redraw_skips_unchanged_rows_and_invalidates_them_on_resize() -> anyhow::Result<()> {
+    let mut screen = two_hosts()?;
+    screen.view.navigate(KeyCode::Tab);
+    let mut renderer = Renderer::new(false);
+    let mut render = |screen: &mut Screen, size| {
+        let mut out = Vec::new();
+        renderer
+            .draw_to(screen, "离线演示", size, &mut out)
+            .unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    let full = render(&mut screen, (80, 24));
+    assert!(full.contains("DAPLink Switch") && !full.contains("\x1b[38;"));
+    assert!(render(&mut screen, (80, 24)).is_empty());
+    screen.view.navigate(KeyCode::Down);
+    let diff = render(&mut screen, (80, 24));
+    assert!(!diff.contains("DAPLink Switch") && diff.contains("目标"));
+    assert!(render(&mut screen, (39, 13)).contains("请放大终端"));
+    let narrow = render(&mut screen, (40, 13));
+    assert!(narrow.contains("DAPLink Switch") && narrow.contains("Q 退出"));
+    assert!(narrow.contains("1-1") && narrow.contains("1-2"));
+    Ok(())
+}

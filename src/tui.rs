@@ -181,6 +181,7 @@ fn interact(
         demo: host.is_demo(),
         ..Screen::default()
     };
+    let mut renderer = render::Renderer::new(terminal.colors);
     let mut dirty = false;
     loop {
         match updates.try_recv() {
@@ -190,7 +191,7 @@ fn interact(
         }
         // Coalesce redraws when the terminal delivers a whole paste as keys.
         if dirty && (screen.paste.is_none() || !event::poll(Duration::ZERO)?) {
-            render::draw(&mut screen, host.label(), terminal.colors)?;
+            renderer.draw(&mut screen, host.label())?;
             dirty = false;
         }
         if !event::poll(Duration::from_millis(50))? {

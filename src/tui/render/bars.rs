@@ -1,0 +1,214 @@
+use super::{
+    line::{clip, wrap, Ink, Ink::*, Line, Paint, BAR, FOCUS},
+    Screen,
+};
+use crate::{config, engine::Device, profiles::Profile};
+use unicode_width::UnicodeWidthStr;
+
+pub(super) fn banner(screen: &Screen, label: &str, width: usize) -> Line {
+    let state = &screen.view.state;
+    let sync = if let Some(stamp) = &state.synced_at {
+        let method = state.update_method.map_or("同步", |m| m.label());
+        format!("{method} {stamp}")
+    } else if screen.demo {
+        String::new()
+    } else {
+        "尚未同步".to_owned()
+    };
+    // Keep the update method and time when the platform and polling interval
+    // no longer fit. Never drop the demo indicator.
+    let mut line = Line::new("", BAR);
+    let room = width.saturating_sub(sync.width());
+    if room >= 18 && (!screen.demo || room >= 28) {
+        line.at(0, " DAPLink Switch ", FOCUS);
+        if room >= 20 + label.width() {
+            line.at(18, label, BAR);
+        }
+    } else {
+        line.at(0, if screen.demo { " 演示 " } else { " DAP " }, FOCUS);
+    }
+    let mut end = width;
+    let auto = "自动检测 2s ";
+    if line.text.width() + 3 + auto.width() <= room {
+        end -= auto.width() + 2;
+    }
+    if !sync.is_empty() {
+        let sync = clip(&sync, end - line.text.width() - 1);
+        line.at(end - sync.width(), &sync, Paint(Muted, Panel));
+    }
+    if end != width {
+        line.at(end + 2, auto, Paint(Cyan, Panel));
+    }
+    line
+}
+
+// Only an explicit preview can make Enter the primary action. The initial
+// cursor on a matching profile is just a starting point for navigation.
+pub(super) fn next_key(screen: &Screen) -> &'static str {
+    let v = &screen.view;
+    if screen.writing {
+        return "";
+    }
+    if v.state.profiles.is_empty() && !screen.syncing {
+        return if screen.demo { "P" } else { "S" };
+    }
+    let Some(d) = v.device() else {
+        return if v.state.devices.is_empty() {
+            "↑↓"
+        } else {
+            "Tab"
+        };
+    };
+    if let Some(p) = v.preview() {
+        if d.ready
+            && !p.matches(&d.address, &d.rate)
+            && (p.fixed_rate().is_none() || config::known_rate(&d.rate))
+        {
+            return "Enter";
+        }
+    } else if d.ready && d.undo.address.is_some() {
+        return "U";
+    }
+    "↑↓"
+}
+
+pub(super) fn shortcuts(screen: &Screen, width: usize) -> Vec<Line> {
+    let hot = next_key(screen);
+    let d = screen.view.device();
+    let undo = d.is_some_and(|d| d.ready && d.undo.address.is_some());
+    let mut keys = vec![
+        ("↑↓", "选择", !screen.view.state.profiles.is_empty()),
+        ("Enter", "应用", hot == "Enter"),
+        ("U", "撤销", undo),
+        ("Tab", "换主机", !screen.view.state.devices.is_empty()),
+    ];
+    if !screen.demo {
+        keys.push(("S", "同步", !screen.syncing));
+    }
+    keys.extend([
+        ("P", "导入", !screen.syncing),
+        ("R", "刷新", true),
+        ("Q", "退出", true),
+    ]);
+    let columns = if width >= 64 { keys.len() } else { 4 };
+    keys.chunks(columns)
+        .map(|group| {
+            let used: usize = group
+                .iter()
+                .map(|(k, label, _)| k.width() + 1 + label.width())
+                .sum();
+            let space = width - used;
+            let gap = (space.saturating_sub(2) / (group.len() - 1)).clamp(1, 6);
+            let mut x = (space - gap * (group.len() - 1)) / 2;
+            let mut line = Line::new("", BAR);
+            for &(key, label, enabled) in group {
+                let disabled = screen.writing || !enabled;
+                let style = if disabled {
+                    Paint(Muted, Navy)
+                } else if hot == key {
+                    FOCUS
+                } else {
+                    Paint(Cyan, Navy)
+                };
+                // Borrow the space on either side of the key for its background.
+                let pad = usize::from(x > 0 && gap >= 2);
+                let cap = if pad > 0 {
+                    format!(" {key} ")
+                } else {
+                    format!("{key} ")
+                };
+                line.at(x - pad, &cap, style);
+                x += key.width() + 1;
+                line.at(x, label, if disabled { Paint(Muted, Panel) } else { BAR });
+                x += label.width() + gap;
+            }
+            line
+        })
+        .collect()
+}
+
+fn change(d: &Device, p: &Profile) -> &'static str {
+    let address = d.address != p.address;
+    let rate = p.fixed_rate().is_some_and(|r| r != d.rate);
+    match (address, rate) {
+        (true, true) => "地址和速率都将变化。",
+        (true, false) if p.fixed_rate().is_none() => "地址变化，保持原速率。",
+        (true, false) => "仅地址变化。",
+        (false, true) => "仅速率变化。",
+        (false, false) => "当前配置已匹配，无需写入。",
+    }
+}
+
+fn status(screen: &Screen, compact: bool) -> (&'static str, Ink, String) {
+    let v = &screen.view;
+    if screen.writing {
+        return ("写入", Amber, "正在核对设备及配置，请勿拔出探针…".into());
+    }
+    if let Some(result) = &screen.notice {
+        return match result {
+            Ok(s) => ("完成", Mint, s.clone()),
+            Err(e) => ("错误", Red, format!("{e:#}")),
+        };
+    }
+    if screen.syncing {
+        return ("同步", Cyan, "正在从 GitHub 同步共享配置…".into());
+    }
+    if let Some(d) = v.device().filter(|d| !d.ready) {
+        return ("锁定", Amber, d.issue.clone());
+    }
+    if !v.state.warning.is_empty() {
+        return ("提示", Amber, v.state.warning.clone());
+    }
+    if v.state
+        .devices
+        .iter()
+        .any(|d| v.state.device(Some(&d.usb)).is_none())
+    {
+        return ("注意", Amber, "USB 身份重复，无法选择对应设备。".into());
+    }
+    if v.state.profiles.is_empty() {
+        return ("开始", Cyan, "按 S 同步、P 导入或编辑本地清单。".into());
+    }
+    let Some(d) = v.device() else {
+        return if v.state.devices.is_empty() {
+            (
+                "浏览",
+                Amber,
+                "请检查 USB 连接和配置盘，连接主机后可应用。".into(),
+            )
+        } else {
+            ("浏览", Cyan, "选定主机后，用 ↑↓ 预览切换。".into())
+        };
+    };
+    let hint = if screen.demo && compact {
+        "仅修改模拟设备。"
+    } else if screen.demo {
+        "模拟设备，不会访问 USB。"
+    } else {
+        "请先停止调试。写入后请手动重新插拔主机。"
+    };
+    if let Some(p) = v.preview() {
+        if p.fixed_rate().is_some() && !config::known_rate(&d.rate) {
+            return ("注意", Amber, "速率未知，只能应用 keep。".into());
+        }
+        ("预览", Cyan, format!("{}{hint}", change(d, p)))
+    } else {
+        ("提示", Cyan, hint.into())
+    }
+}
+
+pub(super) fn messages(screen: &Screen, width: usize, limit: usize) -> Vec<Line> {
+    let (label, color, msg) = status(screen, width < 54);
+    wrap(&msg, width - 8, limit)
+        .iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let mut line = Line::new("", BAR);
+            if i == 0 {
+                line.at(0, &format!(" {label} "), Paint(Navy, color));
+            }
+            line.at(7, text, BAR);
+            line
+        })
+        .collect()
+}
