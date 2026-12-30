@@ -1,6 +1,8 @@
 # Run against the built Windows EXE. --demo isolates every operation from USB.
 param([Parameter(Mandatory=$true)][string]$Path)
 $ErrorActionPreference = 'Stop'
+# A cold start or a file scan on a hosted runner can delay the first window.
+$timeoutMs = 15000
 $exe=(Resolve-Path -LiteralPath $Path).Path
 if (-not ('DapWindowTest' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -39,7 +41,7 @@ function Wait-DapUi([scriptblock]$Test,[string]$What) {
         if($app.HasExited){throw "EXE closed during $What (exit $($app.ExitCode))"}
         if (& $Test){return}
         Start-Sleep -Milliseconds 40
-    } while ($timer.ElapsedMilliseconds -lt 4000)
+    } while ($timer.ElapsedMilliseconds -lt $timeoutMs)
     throw "Timeout waiting for $What"
 }
 $app=Start-Process -FilePath $exe -WindowStyle Hidden -PassThru -ArgumentList '--demo'
@@ -52,7 +54,7 @@ try {
     [void][DapWindowTest]::PostMessage([DapWindowTest]::GetDlgItem($h,301),0xf5,0,0)
     Wait-DapUi { [DapWindowTest]::Enabled($h,202) -and ![DapWindowTest]::Enabled($h,201) } 'undo'
     [void][DapWindowTest]::PostMessage($h,0x10,0,0)
-    if (!$app.WaitForExit(4000) -or $app.ExitCode -ne 0){throw 'Close failed'}
+    if (!$app.WaitForExit($timeoutMs) -or $app.ExitCode -ne 0){throw 'Close failed'}
     Write-Output 'PASS standalone demo window, switching, undo and close'
 } finally {
     if(!$app.HasExited -and $app.Path -eq $exe){Stop-Process -InputObject $app}

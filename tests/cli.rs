@@ -20,6 +20,24 @@ fn cli(args: &[&str], code: i32) -> Value {
 }
 
 #[test]
+fn version_matches_the_wsl_helper_contract() {
+    let output = Command::new(env!("CARGO_BIN_EXE_dap"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        format!(
+            "daplink-switch {} ({})",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS
+        )
+    );
+}
+
+#[test]
 fn numeric_named_and_direct_id() {
     for (arg, id) in [
         ("1", "1af12ab4"),
