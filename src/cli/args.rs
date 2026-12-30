@@ -113,7 +113,7 @@ pub(super) enum Command {
     Sync(SyncArgs),
     /// 应用 profile 并切到 master 模式，例如 dap set shared/central
     #[command(
-        after_help = "支持 master、usb 和 slave。即使地址和速率相同，也会将 usb 或 slave 改为 master。\nID 重名时用 local/ 或 shared/ 限定来源，仍重名时请在 TUI 逐行选择。\nLinux 和 macOS 请先卸载或弹出配置盘。写入后需手动重新插拔烧录器主机才能生效。"
+        after_help = "支持 master、usb 和 slave。即使地址和速率相同，也会将 usb 或 slave 改为 master。\nID 重名时用 local/ 或 shared/ 限定来源，仍重名时请在 TUI 逐行选择。\nWindows 配套固件写入后自动生效。其他情况请按提示重新插拔。Linux 和 macOS 先卸载或弹出配置盘。"
     )]
     Set {
         /// 运行 dap list 查看可用的 profile ID

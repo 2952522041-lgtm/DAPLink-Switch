@@ -2,6 +2,8 @@
 
 [返回 README](../README.md)
 
+本分支的 Windows 配套固件可自动应用配置，详见[固件说明](../firmware/README.md)。下文的手动插拔要求适用于原厂固件和其他平台。JSON 的 `ReplugRequired` 表示仍需插拔，`RadioVerified` 不会因固件确认而变为真。
+
 ## 帮助与终端输出
 
 `dap --help` 列出可用命令，`dap set --help` 或 `dap help set` 查看某条命令的用法。不指定子命令时，交互终端打开 TUI，重定向输入或输出以及指定 `--json` 时查询状态。

@@ -1,4 +1,6 @@
 /target/
+/data/
+/refrence/
 /dist/
 *.exe
 *.pdb

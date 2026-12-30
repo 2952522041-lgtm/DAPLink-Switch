@@ -1,4 +1,5 @@
 //! SetupAPI maps the disk number to its own composite USB parent.
+mod control;
 use crate::{engine::Host, files::Port, usb::Usb};
 use anyhow::{ensure, Context, Result};
 use std::collections::HashMap;
@@ -253,6 +254,10 @@ fn disks() -> Result<HashMap<u32, Port>> {
 
 pub struct System;
 impl Host for System {
+    fn activate(&self, port: &Port, expected: &[u8]) -> Result<Option<String>> {
+        control::activate(port, expected)
+    }
+
     fn label(&self) -> &'static str {
         "Windows USB"
     }

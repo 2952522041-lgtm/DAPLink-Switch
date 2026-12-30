@@ -8,6 +8,10 @@
   <code>Windows</code>　<code>WSL 2</code>　<code>Linux</code>　<code>macOS</code>
 </p>
 
+## 免插拔实验分支
+
+Windows 版配合 [A 版主机固件](firmware/README.md) 可在写入后请求主机软件复位。需先按硬件版本更新电脑端烧录器。本文其余部分的手动插拔说明仍适用于原厂固件和其他平台。
+
 ## 安装
 
 > [!NOTE]
