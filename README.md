@@ -10,7 +10,9 @@
 
 ## 安装
 
-[下载 v2.2.0 便携版](https://github.com/trident-rm/DAPLink-Switch/releases/tag/v2.2.0) · 或通过 Cargo 安装
+从 [v2.2.0 发布页](https://github.com/trident-rm/DAPLink-Switch/releases/tag/v2.2.0) 下载对应平台的 ZIP，按同页的 `SHA256SUMS.txt` 核对文件后完整解压。Windows 可双击 `DAPLinkSwitch.exe`，终端用 `dap.exe`。Linux、WSL 和 macOS 在解压目录运行 `./dap tui`。
+
+也可以用 Cargo 安装 `dap`。
 
 ```sh
 cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v2.2.0 --locked --config net.git-fetch-with-cli=true
@@ -63,4 +65,4 @@ cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v2.2.
 
 ---
 
-[命令与平台参考](docs/reference.md) · [脚本与 Agent](docs/reference.md#脚本与-agent) · [构建与测试](TEAM.md)
+[命令与平台参考](docs/reference.md) · [脚本与 Agent](docs/reference.md#脚本与-agent) · [构建与测试](TEAM.md#构建与审查) · [发布流程](TEAM.md#发布流程)
