@@ -9,8 +9,8 @@ cd DAPLink-Switch
 
 若安装后仍运行旧版，用 PowerShell 的 `Get-Command dap -All` 或其他终端的 `type -a dap` 检查命令来源。
 
-- `main` 用于日常开发。团队安装按版本标签固定。WSL 使用 Linux 便携包时只需替换整个包，通过 Cargo 安装时需同步更新两端。
-- 三个内置地址来自团队配置。请勿提交真实设备配置、备份、个人路径或预编译的 `bridge/dap.exe`。
+- `main` 用于日常开发。团队安装按版本标签固定。WSL 2 使用 Linux 版，升级时按需[迁移本地数据](docs/reference.md#本地数据)。
+- 三个内置地址来自团队配置。请勿提交真实设备配置、备份、个人路径或预编译程序。
 - 仓库只包含 Rust 工具、文档和测试。旧版应用、VS Code 扩展、硬件设计和探针固件单独维护。
 
 ## 构建与审查
@@ -32,7 +32,7 @@ cargo +1.85.0 test --locked
 uv run --no-project python -B -m unittest discover -s tests
 ```
 
-自动化测试只使用临时配置和模拟设备。实机测试需确认设备识别、写入和撤销结果，并在手动重新插拔后核对无线目标。真实 WSL 互操作和物理探针需单独验证。
+自动化测试只使用临时配置和模拟设备。实机测试需确认设备识别、写入和撤销结果，并在手动重新插拔后核对无线目标。WSL 2 中需另行验证 USB 转发和配置盘挂载。
 
 Windows 上可另行构建无黑框桌面程序。请单独指定输出目录，避免覆盖默认的命令行程序。桌面启动测试只用模拟数据，自动点选 Central、撤销并关闭窗口。
 
@@ -42,14 +42,14 @@ Copy-Item -LiteralPath dist/desktop/release/dap.exe -Destination dist/DAPLinkSwi
 pwsh -NoProfile -File tests/windows-launch.ps1 -Path dist/DAPLinkSwitch.exe
 ```
 
-默认 Cargo 构建保留命令行，Windows 资源管理器双击时另行打开图形界面。使用 `--features desktop` 的独立版仅推荐双击使用。WSL 的 `bridge/dap.exe` 必须来自默认构建。
+默认 Cargo 构建保留命令行，Windows 资源管理器双击时另行打开图形界面。使用 `--features desktop` 的独立版仅推荐双击使用。
 
 | 模块 | 职责 |
 | --- | --- |
 | `src/config.rs`、`src/files.rs` | 字节级解析、文件访问、锁和备份 |
 | `src/engine.rs`、`src/profiles.rs` | 安全检查、切换、撤销、预设 |
 | `src/windows.rs` | Windows 配置盘与 USB 主机识别、写入互斥 |
-| `src/linux.rs`、`src/macos.rs`、`src/wsl.rs` | 挂载盘身份、macOS IOKit 和 WSL 互操作 |
+| `src/linux.rs`、`src/macos.rs` | Linux 与 WSL 2 挂载盘识别、macOS IOKit |
 | `src/cli.rs`、`src/tui.rs` | 纯命令行、JSON 接口、交互式终端 |
 | `src/desktop.rs`、`src/desktop/paint.rs`、`src/picker.rs` | Windows 桌面窗口及系统选择器 |
 
@@ -77,15 +77,15 @@ git push origin refs/tags/v2.2.1
 ### 自动检查与发布
 
 1. [release.yml](.github/workflows/release.yml) 监听 `v*` 标签推送。[发布脚本](scripts/release.py) 检查标签为 `vX.Y.Z`，去掉 `v` 后必须与该提交的 `Cargo.toml` 版本完全一致。格式错误、预发布后缀、构建元数据和版本不符都会使检查失败。
-2. 对标签提交复用完整 CI。Windows 任务上传通过离线测试的两个程序。Linux 使用同次构建的 `dap.exe` 作为 WSL 组件，在两个架构上分别构建并测试。macOS 合并两个架构的程序，完成临时签名并校验。
-3. 打包时核对两个 Linux 程序均已嵌入这份 Windows CLI。每个 ZIP 都包含使用说明、平台参考、第三方声明和记录标签及提交号的 `VERSION.txt`。
+2. 对标签提交复用完整 CI。Windows 任务上传通过离线测试的两个程序。Linux 在两个架构上分别构建并测试静态程序。macOS 合并两个架构的程序，完成临时签名并校验。
+3. 打包时检查各平台程序齐全且非空。每个 ZIP 都包含使用说明、平台参考、第三方声明和记录标签及提交号的 `VERSION.txt`。
 4. 仅 `publish` 任务获得 `contents: write`。它复核 SHA-256 和远端标签指向，确认没有同名 Release 或草稿后，用仓库自带的 `GITHUB_TOKEN` 创建正式版并自动生成发布说明。
 
 | 发布附件 | 内容 |
 | --- | --- |
 | `daplink-switch-windows-x64.zip` | 命令行 `dap.exe` 和桌面版 `DAPLinkSwitch.exe`，均未签名 |
-| `daplink-switch-linux-x64.zip` | x86_64 静态程序，内嵌 Windows x64 CLI |
-| `daplink-switch-linux-arm64.zip` | ARM64 静态程序，内嵌 Windows x64 CLI |
+| `daplink-switch-linux-x64.zip` | Linux / WSL 2 x86_64 静态程序 |
+| `daplink-switch-linux-arm64.zip` | Linux / WSL 2 ARM64 静态程序 |
 | `daplink-switch-macos-universal.zip` | Intel 和 Apple 芯片通用版，未经 Apple 公证 |
 | `SHA256SUMS.txt` | 以上四个 ZIP 的 SHA-256 |
 

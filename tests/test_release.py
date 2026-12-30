@@ -26,8 +26,8 @@ class PackageTests(unittest.TestCase):
     def setUp(self):
         self.binaries = {
             "windows-x64": {"dap.exe": b"cli", "DAPLinkSwitch.exe": b"desktop"},
-            "linux-x64": {"dap": b"x64+cli"},
-            "linux-arm64": {"dap": b"arm64+cli"},
+            "linux-x64": {"dap": b"x64"},
+            "linux-arm64": {"dap": b"arm64"},
             "macos-universal": {"dap": b"universal"},
         }
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -48,6 +48,14 @@ class PackageTests(unittest.TestCase):
             prefix = f"{stem}-1.2.3/"
             with ZipFile(archive) as zip_file:
                 self.assertEqual(
+                    {
+                        name
+                        for name in zip_file.namelist()
+                        if not name.endswith((".md", ".txt"))
+                    },
+                    {prefix + name for name in files},
+                )
+                self.assertEqual(
                     zip_file.read(prefix + "VERSION.txt"), b"v1.2.3\nabc123\n"
                 )
                 self.assertIn(b"v1.2.3", zip_file.read(prefix + "README.md"))
@@ -64,8 +72,8 @@ class PackageTests(unittest.TestCase):
             (self.output / "SHA256SUMS.txt").read_text().splitlines(), sums
         )
 
-    def test_wrong_wsl_helper(self):
-        (self.root / "linux-arm64/dap").write_bytes(b"arm64+desktop")
+    def test_empty_linux_binary(self):
+        (self.root / "linux-arm64/dap").write_bytes(b"")
         with self.assertRaisesRegex(ValueError, "linux-arm64"):
             package("v1.2.3", "abc123", self.root, self.output)
 

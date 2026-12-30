@@ -11,9 +11,6 @@ name = "dap"
 path = "src/main.rs"
 
 [features]
-default = ["wsl-bridge"]
-# Embeds a Windows build of this same CLI only in Linux binaries.
-wsl-bridge = []
 # Build a separate, console-free Windows desktop distribution.
 desktop = []
 

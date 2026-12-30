@@ -4,7 +4,6 @@ use anyhow::{ensure, Context, Result};
 use std::collections::HashMap;
 use std::io;
 use std::mem::size_of;
-use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use windows_sys::{
     core::w,
@@ -22,12 +21,6 @@ use windows_sys::{
     },
 };
 
-pub fn home() -> Result<PathBuf> {
-    Ok(
-        PathBuf::from(std::env::var_os("LOCALAPPDATA").context("缺少 LOCALAPPDATA。")?)
-            .join("DAPLinkSwitch"),
-    )
-}
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }

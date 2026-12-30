@@ -45,18 +45,23 @@ dap --demo central --serial 0000DEAD --expect 1af12ab4 --json
 | 环境 | 配置 |
 | --- | --- |
 | Windows | 写入校验完成后手动重新插拔主机，无需管理员权限 |
-| WSL 默认 | Linux 便携包已内置 Windows x64 组件。Cargo 版调用 `%USERPROFILE%\.cargo\bin\dap.exe`。也可用 `export DAP_WINDOWS_EXE=/mnt/d/Tools/dap.exe` 指向同版本的 Windows 命令行程序 |
-| WSL 2 原生 | 已用 usbipd 转发并挂载配置盘时，使用 `dap --native status`、`dap --native central` |
+| WSL 2 | 使用 Linux 版。先用 usbipd 转发 USB 设备，在 Linux 中挂载配置盘，再运行 `dap status`。无需另装 Windows 版 |
 | Linux / macOS | 需有配置盘读写权限。macOS 挂载点为 `/Volumes` 下的目录。写入后先卸载或弹出配置盘，再手动重新插拔主机 |
 
 另见[硬件配置说明](https://oshwhub.com/ylj2000/dap_v208_v305_open)。
 
 ## 本地数据
 
-`favorites.json` 保存自定义预设，`backups/<序列号>/` 保存配置备份。卸载保留这些数据。
+各平台都使用当前用户的 `~/.daplink-switch/`，Windows 上对应 `%USERPROFILE%\.daplink-switch\`。`favorites.json` 保存自定义预设，`backups/<序列号>/` 保存配置备份。卸载程序会保留这些数据。Windows 与各 WSL 发行版使用各自的用户目录。
 
-| 平台 | 目录 |
+从 v2.2.0 升级时，新版不会自动读取或修改下列旧目录。
+
+| 旧版运行环境 | 旧数据目录 |
 | --- | --- |
-| Windows / WSL 默认 | `%LOCALAPPDATA%\DAPLinkSwitch\` |
-| Linux / WSL 原生 | `~/.local/state/daplink-switch/` |
+| Windows、使用默认模式的 WSL | `%LOCALAPPDATA%\DAPLinkSwitch\` |
+| Linux、直接访问 Linux 配置盘的 WSL | `~/.local/state/daplink-switch/` |
 | macOS | `~/Library/Application Support/DAPLinkSwitch/` |
+
+关闭新旧程序后，在同一平台可将旧目录的 `favorites.json` 和 `backups/` 复制到空的 `~/.daplink-switch/`。保留备份文件名和目录结构，跳过锁文件。如果新目录已有数据，请用 `dap add` 补录缺少的预设，避免覆盖已有文件。
+
+从 Windows 切到 WSL 时只复制预设。各平台备份名的时间格式不同，混合备份可能破坏撤销顺序。需要撤销旧操作时，请先在原平台完成撤销。

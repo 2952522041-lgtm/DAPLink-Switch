@@ -15,78 +15,6 @@ use crossterm::{
 use std::io::{self, IsTerminal, Write};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-pub enum Source<'a> {
-    Local(&'a Engine<'a>),
-    #[cfg(target_os = "linux")]
-    Windows,
-}
-
-impl Source<'_> {
-    fn label(&self) -> &'static str {
-        match self {
-            Self::Local(e) => e.host.label(),
-            #[cfg(target_os = "linux")]
-            Self::Windows => "WSL · Windows USB",
-        }
-    }
-    fn read(&self) -> Result<State> {
-        match self {
-            Self::Local(e) => e.state(),
-            #[cfg(target_os = "linux")]
-            Self::Windows => {
-                let mut response = interop(&["status"])?;
-                Ok(serde_json::from_value(response["State"].take())?)
-            }
-        }
-    }
-    fn change(&self, d: &Device, target: &str, undo: bool) -> Result<String> {
-        match self {
-            Self::Local(e) => {
-                #[cfg(windows)]
-                let _gate = if !e.host.is_demo() {
-                    Some(crate::windows::lock()?)
-                } else {
-                    None
-                };
-                Ok(e.switch(d, target, undo)?.message)
-            }
-            #[cfg(target_os = "linux")]
-            Self::Windows => {
-                let mut args = vec!["--serial", d.serial.as_str(), "--expect", d.id.as_str()];
-                if undo {
-                    args.push("undo");
-                } else {
-                    args.extend(["set", target]);
-                }
-                let res = interop(&args)?;
-                Ok(res["Message"]
-                    .as_str()
-                    .context("Windows 未返回切换结果。")?
-                    .into())
-            }
-        }
-    }
-}
-
-// Keep the renderer and raw terminal in Linux. A child performs only the existing
-// non-interactive Windows bridge command, with fixed argv and no inherited input.
-#[cfg(target_os = "linux")]
-fn interop(args: &[&str]) -> Result<serde_json::Value> {
-    let child = std::process::Command::new(std::env::current_exe()?)
-        .arg("--json")
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .output()?;
-    let obj: serde_json::Value =
-        serde_json::from_slice(&child.stdout).context("未收到有效的 Windows JSON 响应。")?;
-    ensure!(
-        obj["Ok"] == true && child.status.success(),
-        "{}",
-        obj["Message"].as_str().unwrap_or("Windows 操作失败。")
-    );
-    Ok(obj)
-}
-
 struct Terminal;
 impl Terminal {
     fn enter() -> Result<Self> {
@@ -136,10 +64,10 @@ impl Menu {
         let d = ds.next()?;
         ds.next().is_none().then_some(d)
     }
-    fn refresh(&mut self, src: &Source, first: bool) {
+    fn refresh(&mut self, engine: &Engine, first: bool) {
         self.note.clear();
         self.error = false;
-        let state = match src.read() {
+        let state = match engine.state() {
             Ok(s) => s,
             Err(e) => {
                 self.state.devices.clear();
@@ -191,7 +119,7 @@ impl Menu {
         );
         self.error = !self.note.is_empty();
     }
-    fn apply(&self, src: &Source, undo: bool) -> Result<String> {
+    fn apply(&self, engine: &Engine, undo: bool) -> Result<String> {
         let d = self.device().context("请连接并选中唯一主机。")?;
         ensure!(d.ready, "{}", d.issue);
         let target = if undo {
@@ -205,11 +133,17 @@ impl Menu {
                 .context("请先选择预设。")?
                 .id
         };
-        src.change(d, target, undo)
+        #[cfg(windows)]
+        let _gate = if !engine.host.is_demo() {
+            Some(crate::windows::lock()?)
+        } else {
+            None
+        };
+        Ok(engine.switch(d, target, undo)?.message)
     }
-    fn act(&mut self, src: &Source, undo: bool) {
-        let out = self.apply(src, undo);
-        self.refresh(src, false);
+    fn act(&mut self, engine: &Engine, undo: bool) {
+        let out = self.apply(engine, undo);
+        self.refresh(engine, false);
         match out {
             Ok(s) => {
                 self.note = format!("{s} {}", self.note);
@@ -389,12 +323,12 @@ fn render(m: &Menu, label: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn run(src: Source, serial: Option<&str>) -> Result<u8> {
+pub fn run(engine: &Engine, serial: Option<&str>) -> Result<u8> {
     let _terminal = Terminal::enter()?;
     let mut m = Menu::new(serial);
-    m.refresh(&src, true);
+    m.refresh(engine, true);
     loop {
-        render(&m, src.label())?;
+        render(&m, engine.host.label())?;
         match event::read()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
                 if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
@@ -402,7 +336,7 @@ pub fn run(src: Source, serial: Option<&str>) -> Result<u8> {
                 }
                 match key.code {
                     KeyCode::Esc | KeyCode::Char('q' | 'Q') => break,
-                    KeyCode::Char('r' | 'R') => m.refresh(&src, false),
+                    KeyCode::Char('r' | 'R') => m.refresh(engine, false),
                     KeyCode::Enter | KeyCode::Char('u' | 'U') => {
                         let (w, h) = terminal::size()?;
                         if w < 40 || h < 13 {
@@ -410,8 +344,8 @@ pub fn run(src: Source, serial: Option<&str>) -> Result<u8> {
                         }
                         m.note = "正在核对设备及配置，请勿拔出探针…".into();
                         m.error = false;
-                        render(&m, src.label())?;
-                        m.act(&src, key.code != KeyCode::Enter);
+                        render(&m, engine.host.label())?;
+                        m.act(engine, key.code != KeyCode::Enter);
                     }
                     k => m.navigate(k),
                 }
@@ -435,15 +369,14 @@ mod tests {
             home: dir.path().join("cfg"),
             host: &demo,
         };
-        let source = Source::Local(&engine);
         let mut m = Menu::new(None);
-        m.refresh(&source, true);
+        m.refresh(&engine, true);
         m.navigate(KeyCode::Down);
         assert_eq!(m.row, 1);
         assert_eq!(m.device().unwrap().id, "1af12ab4");
-        m.act(&source, false);
+        m.act(&engine, false);
         assert_eq!(m.device().unwrap().id, "375f0497");
-        m.act(&source, true);
+        m.act(&engine, true);
         assert_eq!(m.device().unwrap().id, "1af12ab4");
         m.navigate(KeyCode::Char('3'));
         assert_eq!(m.row, 2);

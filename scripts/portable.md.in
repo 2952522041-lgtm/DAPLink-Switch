@@ -9,10 +9,12 @@
 | `{command} central` | 切换到 Central |
 | `{command} undo` | 撤销上次切换 |
 
-切换前停止调试、烧录和串口通信。**切换或撤销后，看到「已写入并校验」再手动重新插拔电脑端的 DAPLink。** Linux、macOS 和 WSL 原生模式下，先卸载或弹出配置盘。烧录前请核对实际连接的板卡。
+切换前停止调试、烧录和串口通信。**切换或撤销后，看到「已写入并校验」再手动重新插拔电脑端的 DAPLink。** Linux、WSL 2 和 macOS 先卸载或弹出配置盘。烧录前请核对实际连接的板卡。
 
 - Windows 可双击 `DAPLinkSwitch.exe` 打开桌面版。两个 Windows 程序均未签名。
-- Linux 便携包内嵌同版本的 Windows x64 命令行程序，供 WSL 互操作使用。
+- WSL 2 使用 Linux 包。先用 `usbipd` 转发 USB 设备，在 Linux 中挂载配置盘，无需另装 Windows 版。
 - macOS 通用版支持 Apple 芯片和 Intel，使用临时签名，未经 Apple 公证。
+
+预设和备份保存在当前用户的 `~/.daplink-switch/`。升级时请参考[旧数据迁移说明](docs/reference.md#本地数据)。
 
 [命令与平台参考](docs/reference.md) · [版本与提交](VERSION.txt) · [第三方声明](docs/THIRD-PARTY-NOTICES.txt)

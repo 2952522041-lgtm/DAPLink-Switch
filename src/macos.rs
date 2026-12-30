@@ -1,6 +1,6 @@
 //! Resolve each mounted FAT volume's BSD name in IOKit and walk its own parents.
 use crate::{config, engine::Host, files::Port};
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use std::{
     ffi::{c_void, CStr, CString, OsString},
     os::unix::{ffi::OsStringExt, fs::MetadataExt},
@@ -186,10 +186,4 @@ impl Host for System {
         }
         Ok(ports)
     }
-}
-pub fn home() -> Result<PathBuf> {
-    Ok(
-        PathBuf::from(std::env::var_os("HOME").context("缺少 HOME。")?)
-            .join("Library/Application Support/DAPLinkSwitch"),
-    )
 }

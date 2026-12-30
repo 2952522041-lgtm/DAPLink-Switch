@@ -48,7 +48,6 @@ def third_party_notices() -> str:
 
 
 def package(tag: str, commit: str, artifacts: Path, output: Path) -> None:
-    bridge = (artifacts / "windows-x64/dap.exe").read_bytes()
     template = Path("scripts/portable.md.in").read_text(encoding="utf-8")
     common = {
         "VERSION.txt": f"{tag}\n{commit}\n",
@@ -70,8 +69,6 @@ def package(tag: str, commit: str, artifacts: Path, output: Path) -> None:
             files[name] = path.read_bytes()
             if not files[name]:
                 raise ValueError(f"Empty binary: {path}")
-        if platform.startswith("linux-") and bridge not in files["dap"]:
-            raise ValueError(f"{platform} does not embed the Windows CLI from this run")
 
         stem = f"daplink-switch-{platform}"
         archive = output / f"{stem}.zip"

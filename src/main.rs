@@ -21,14 +21,19 @@ use macos as platform;
 mod linux;
 #[cfg(target_os = "linux")]
 use linux as platform;
-#[cfg(target_os = "linux")]
-mod wsl;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 compile_error!("Supported platforms: Windows, Linux/WSL, macOS.");
 
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use engine::{Demo, Engine};
-use std::{env, process::ExitCode};
+use std::{env, path::PathBuf, process::ExitCode};
+
+fn data_dir() -> Result<PathBuf> {
+    let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let home = PathBuf::from(env::var_os(key).with_context(|| format!("缺少 {key}。"))?);
+    ensure!(home.is_absolute(), "{key} 必须是绝对路径。");
+    Ok(home.join(".daplink-switch"))
+}
 
 fn run(args: Vec<String>) -> Result<u8> {
     if args.iter().any(|s| s == "--version" || s == "-V") || args == ["version"] {
@@ -57,19 +62,7 @@ fn run(args: Vec<String>) -> Result<u8> {
         };
         return opts.execute(&e);
     }
-    ensure!(
-        !opts.native || cfg!(target_os = "linux"),
-        "--native 仅适用于 Linux 或 WSL。"
-    );
-    #[cfg(target_os = "linux")]
-    if !opts.native && wsl::active() {
-        if opts.command == "tui" {
-            return tui::run(tui::Source::Windows, opts.serial.as_deref());
-        }
-        return wsl::forward(&args, opts.command == "menu");
-    }
-    let home = platform::home()?;
-    ensure!(home.is_absolute(), "配置目录必须是绝对路径。");
+    let home = data_dir()?;
     #[cfg(windows)]
     if opts.command == "gui" {
         return desktop::run(home, &platform::System, opts.serial, false);

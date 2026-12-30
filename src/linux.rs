@@ -19,12 +19,6 @@ impl Host for System {
         )
     }
 }
-pub fn home() -> Result<PathBuf> {
-    Ok(
-        PathBuf::from(std::env::var_os("HOME").context("缺少 HOME。")?)
-            .join(".local/state/daplink-switch"),
-    )
-}
 
 fn decode(bytes: &[u8]) -> Option<PathBuf> {
     let mut buf = Vec::with_capacity(bytes.len());

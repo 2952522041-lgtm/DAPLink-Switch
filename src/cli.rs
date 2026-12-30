@@ -26,7 +26,6 @@ pub const HELP: &str = concat!(
 
   --serial 序列号, -s       指定唯一主机
   --expect 当前ID           仅当配置仍匹配时执行切换或撤销
-  --native, -n              Linux 直接访问已挂载的配置盘
   --json                    非交互 JSON 输出
   --version, -V             版本
   --help, -h                帮助
@@ -52,7 +51,6 @@ pub fn clean(s: &str) -> String {
 #[derive(Default)]
 pub struct Options {
     pub demo: bool,
-    pub native: bool,
     pub command: String,
     json: bool,
     expected: Option<String>,
@@ -67,7 +65,6 @@ impl Options {
         while let Some(word) = args.next() {
             match word.as_str() {
                 "--demo" => opts.demo = true,
-                "--native" | "-n" => opts.native = true,
                 "--json" => opts.json = true,
                 "--expect" => {
                     ensure!(opts.expected.is_none(), "--expect 请只指定一次。");
@@ -87,10 +84,6 @@ impl Options {
                 _ => opts.values.push(word.clone()),
             }
         }
-        ensure!(
-            !opts.native || !opts.demo,
-            "--demo 与 --native 不可同时使用。"
-        );
         let command = if opts.values.is_empty() {
             if !opts.json && io::stdin().is_terminal() && io::stdout().is_terminal() {
                 "tui".into()
@@ -151,7 +144,7 @@ impl Options {
         let cmd = self.command.as_str();
         let args = &self.values;
         if cmd == "tui" {
-            return crate::tui::run(crate::tui::Source::Local(e), self.serial.as_deref());
+            return crate::tui::run(e, self.serial.as_deref());
         }
         if matches!(cmd, "add" | "remove") {
             #[cfg(windows)]
@@ -330,7 +323,7 @@ fn show(e: &Engine, state: &State) {
     if state.devices.is_empty() {
         println!("  暂未发现 Horco V208。请检查主机和配置盘。");
         if cfg!(windows) {
-            println!("  若已转发并挂载到 WSL 2，请在 WSL 中用 dap --native status。");
+            println!("  若已转发到 WSL 2，请在 WSL 中运行 dap status。");
         }
     }
     for d in &state.devices {

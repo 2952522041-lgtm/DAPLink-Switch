@@ -1,6 +1,5 @@
 /target/
 /dist/
-/bridge/
 *.exe
 *.pdb
 *.zip

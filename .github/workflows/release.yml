@@ -45,13 +45,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: windows-x64
-          path: bridge
-      - name: Build and test with the Windows CLI embedded
+      - name: Build and test the static Linux CLI
         run: |
-          test -s bridge/dap.exe
           rustup target add "$TARGET"
           cargo test --locked --target "$TARGET"
           cargo build --release --locked --target "$TARGET"

@@ -1,4 +1,4 @@
-//! Every invocation explicitly selects --demo, --help or --version.
+//! Only local edits and argument validation run outside demo mode.
 use serde_json::Value;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -20,7 +20,7 @@ fn cli(args: &[&str], code: i32) -> Value {
 }
 
 #[test]
-fn version_matches_the_wsl_helper_contract() {
+fn version_includes_package_version_and_os() {
     let output = Command::new(env!("CARGO_BIN_EXE_dap"))
         .arg("--version")
         .output()
@@ -35,6 +35,47 @@ fn version_matches_the_wsl_helper_contract() {
             std::env::consts::OS
         )
     );
+}
+
+#[test]
+fn local_edits_use_the_current_user_home_even_in_wsl() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("测试 用户");
+    let data = home.join(".daplink-switch");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_dap"));
+    cmd.env(if cfg!(windows) { "USERPROFILE" } else { "HOME" }, &home)
+        .env("LOCALAPPDATA", tmp.path().join("AppData"))
+        .env("WSL_INTEROP", "/run/WSL/test")
+        .env("WSL_DISTRO_NAME", "Test")
+        .env("DAP_WINDOWS_EXE", tmp.path().join("missing.exe"))
+        .args(["--json", "add", "备用", "0123abcd"]);
+    let out = cmd.output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["Ok"],
+        true
+    );
+    let profiles: Value =
+        serde_json::from_slice(&std::fs::read(data.join("favorites.json")).unwrap()).unwrap();
+    assert_eq!(profiles[0]["Name"], "备用");
+    assert_eq!(profiles[0]["Id"], "0123abcd");
+    assert!(!tmp.path().join("AppData").exists());
+    assert!(!data.join("backups").exists());
+}
+
+#[test]
+fn removed_native_options_are_rejected() {
+    for flag in ["--native", "-n"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_dap"))
+            .args(["--json", flag, "add", "备用", "0123abcd"])
+            .env("HOME", "relative")
+            .env("USERPROFILE", "relative")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(reply["Message"].as_str().unwrap().contains("未知选项"));
+    }
 }
 
 #[test]
@@ -59,8 +100,7 @@ fn numeric_named_and_direct_id() {
 #[test]
 fn reject_invalid_inputs_and_stale_serial() {
     for input in [
-        &["--native", "1"][..],
-        &["undo"],
+        &["undo"][..],
         &["status", "--serial", "abcdef99"],
         &["--serial", "--demo"],
         &["set", "bbbbbbbb"],

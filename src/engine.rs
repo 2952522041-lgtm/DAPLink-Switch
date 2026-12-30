@@ -4,14 +4,14 @@ use crate::{
     profiles::{self, Profile},
 };
 use anyhow::{ensure, Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{
     fs,
     io::{Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
-#[derive(Serialize, Deserialize, Default, Debug, Clone)]
+#[derive(Serialize, Default, Debug, Clone)]
 #[serde(rename_all = "PascalCase")]
 pub struct Device {
     pub serial: String,
@@ -26,7 +26,7 @@ pub struct Device {
     pub port: Port,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct State {
     pub profiles: Vec<Profile>,
