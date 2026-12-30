@@ -4,14 +4,14 @@
 </h1>
 
 <p align="center">
-  用 Rust 编写的 Horco CMSIS-DAP V208 无线主机配置切换工具<br>
+  用 Rust 编写的 Horco CMSIS-DAP V208 烧录器主机配置切换工具<br>
   <code>Windows</code>　<code>WSL 2</code>　<code>Linux</code>　<code>macOS</code>
 </p>
 
 ## 安装
 
 > [!NOTE]
-> 本文适用于 v3.1.0。安装后运行 `dap --version` 核对版本。WSL 2 使用 Linux 版，先[转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)。各平台共用同一种 [TOML 配置格式](docs/reference.md#自定义-profile)。
+> 本文介绍当前源码。已发布的 v3.1.0 尚未包含单台重连自动选中和三种模式下的配置写入。要试用这些功能，请按方法三安装。WSL 2 使用 Linux 版，先[转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)。各平台共用同一种 [TOML 配置格式](docs/reference.md#自定义-profile)。
 
 **从 v3.0.x 升级**时，请先运行 `dap sync` 获取团队配置。使用 JSON 的脚本需将 `BuiltIn` 改为读取 `Source`，将 `ProfileId` 改为读取 `ProfileMatches` 数组。详见[脚本迁移说明](docs/profile-sync.md#脚本与-json)。
 
@@ -53,11 +53,11 @@ dap list
 
 在终端运行 `dap` 或 `dap tui`。**没有连接 Horco 时也可以浏览本地 profile。** 界面约每 2 秒检测设备并重读配置，按 R 可立即刷新。只要配置盘已挂载，接入设备后无需重启程序。
 
-运行 `dap tui --demo-multi` 试一遍切换和撤销。按 **Tab** 选中第一台模拟主机，再按 **↓** 预览 Central。对照「当前」和「目标」两行，地址将从 `1af12ab4` 变为 `375f0497`，速率仍为 `2M`。此时还没有写入。
+运行 `dap tui --demo-multi` 试一遍切换和撤销。按两次 **Tab** 选中第二台模拟烧录器主机（Bus 1-2），再按 **↓** 预览 Trident。对照「当前」和「目标」两行，模式将从 `usb` 变为 `master`，速率从 `500K` 变为 `2M`，地址保持 `1af12ab4`。此时还没有写入。
 
-![80×24 终端中的双机演示。选中 Bus 1-1，预览从 Trident 切换到 Central，另一台主机保持 500K。](docs/tui.png)
+![80×24 终端中的双机演示。选中 Bus 1-2，预览应用 Trident 时的模式和速率变化。](docs/tui.png)
 
-按 **Enter** 应用，再按 **U** 撤销。演示只修改临时副本，不访问真实 USB 设备。更多按键见[交互界面](docs/reference.md#交互界面)。
+按 **Enter** 应用，再按 **U** 恢复 `usb` 和 `500K`。演示只修改临时副本，不访问真实 USB 设备。更多按键见[交互界面](docs/reference.md#交互界面)。
 
 ## Linux 和 WSL 2
 
@@ -65,24 +65,24 @@ WSL 2 只需安装 Linux 版。先在 Windows 用 `usbipd` [转发 USB 设备](d
 
 1. 运行 `dap status`。若配置盘尚未挂载，运行 `dap mount`，再用 `dap status` 核对 USB 位置和序列号。
 2. 停止调试、烧录和串口通信，运行 `dap tui` 选择目标。
-3. 确认写入成功后，退出界面。用 `dap unmount` 卸载由 `dap` 挂载的盘，其他挂载点用原工具卸载。卸载成功后再手动重新插拔主机。
+3. 确认写入成功后，退出界面。用 `dap unmount` 卸载由 `dap` 挂载的盘，其他挂载点用原工具卸载。卸载成功后再手动重新插拔烧录器主机。
 
 重新插拔后，在 WSL 中使用前需重新转发。多支探针和挂载权限问题见[配置盘挂载说明](docs/reference.md#linux-和-wsl-2-挂载配置盘)。
 
 ## 应用 profile
 
-一份 profile 指定目标地址和无线速率。先停止调试、烧录和串口通信，运行 `dap status` 查看当前配置和各项来源。只有一台主机且 ID 唯一时，可直接运行 `dap set central`。同名时用 `dap set shared/central` 或 `dap set local/central` 限定来源。同一来源仍有重名时，在 TUI 中逐行选择。
+一份 profile 指定目标地址和无线速率。先停止调试、烧录和串口通信，运行 `dap status` 查看当前模式、配置和各项来源。只有一台烧录器主机且 ID 唯一时，可直接运行 `dap set central`。同名时用 `dap set shared/central` 或 `dap set local/central` 限定来源。同一来源仍有重名时，在 TUI 中逐行选择。
 
 > [!IMPORTANT]
-> **即使地址相同，应用固定速率的 profile 也可能改写速率。** 请先核对无线对端的设置。需要保持原速率时，使用 `rate = "keep"` 的自定义项。
+> **应用 profile 会将烧录器主机切到 `master` 模式。** 当前为 `usb` 或 `slave` 时，即使地址和速率都相同，也会写入模式。请先核对无线对端的设置。`rate = "keep"` 保留原速率，仍会切换模式。
 >
-> 看到「已写入并校验」后，手动重新插拔电脑端的 DAPLink。Linux、macOS 和 WSL 2 先卸载或弹出配置盘。`dap status` 反映配置文件内容，重新上电后仍需核对实际连接的目标板。
+> **看到「已写入并校验」后，必须手动重新插拔烧录器主机，配置才会生效。** Linux、macOS 和 WSL 2 先卸载或弹出配置盘。界面和 `dap status` 显示配置文件中的值，重新上电后仍需核对实际连接的目标板。
 
 ### 多台设备分别选择
 
-首次只检测到一台主机时，TUI 自动选中它。多台时按 Tab 选择主机，↑↓ 预览 profile，核对地址和速率后按 Enter，只写入当前主机。再次按 Tab 即可操作另一台，每台独立保留预览。
+只检测到一台烧录器主机时，TUI 会自动选中，包括重新插入或拔掉其他设备后只剩一台的情况。多台且尚未选中时，按 **Tab** 选择。接入新设备不会改变已有选择。
 
-选中的主机断开后，TUI 会清空选择。即使只剩一台或在原位置重新插入，也要按 Tab 重选主机。预览中的 profile 被编辑或删除时，需要重新用方向键选择。
+按 **↑↓** 预览 profile，核对模式、地址和速率后按 **Enter**，只写入选中的设备。手动按 **Tab** 换台会保留各台预览，自动换台会清空新选中设备的旧预览。每台设备的插拔提醒独立显示，刷新和浏览不会清除提醒。
 
 命令行使用 `dap status` 显示的本机 Bus ID。以下示例分别给两台设备应用不同的 profile，请替换为实际位置。
 
@@ -116,7 +116,7 @@ rate = "500K"
 | 命令                   | 功能                                                |
 | ---------------------- | --------------------------------------------------- |
 | `dap` 或 `dap tui`     | 打开终端界面                                        |
-| `dap tui --demo-multi` | 用两台模拟主机离线练习                              |
+| `dap tui --demo-multi` | 用两台模拟烧录器主机离线练习                        |
 | `dap list`             | 查看设备与全部 profile                              |
 | `dap config`           | 显示目录用途、订阅源和同步信息                      |
 | `dap sync`             | 从 GitHub Issue 更新共享清单                         |
@@ -124,7 +124,7 @@ rate = "500K"
 | `dap sync --dry-run`   | 预览共享清单变更                                     |
 | `dap sync --rollback`  | 离线恢复上一版共享清单                               |
 | `dap set <ID>`         | 用 profile ID 切换配置                              |
-| `dap undo`             | 在重新插拔前撤销该主机最近一次写入                  |
+| `dap undo`             | 重新插拔前撤销烧录器主机最近一次写入，恢复原模式    |
 | `dap status --json`    | 输出设备状态，供脚本或 Agent 读取                   |
 
 ---

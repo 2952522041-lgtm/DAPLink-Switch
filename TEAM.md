@@ -41,7 +41,9 @@ cargo +1.85.0 test --locked
 uv run --no-project python -B -m unittest discover -s tests
 ```
 
-自动化测试只使用临时配置和模拟设备。实机验收时，Windows 双击 `dap.exe`，其他平台运行 `./dap tui`。先不连接探针，确认可以浏览 profile。接入后查看自动检测结果，再按 R 验证手动刷新。选中一台后拔出它，确认剩下的设备没有自动被选中。重新插入后按 Tab 选设备，核对地址和速率预览，再验证写入、撤销和重新插拔后的无线目标。
+自动化测试只使用临时配置和模拟设备。实机验收时，Windows 双击 `dap.exe`，其他平台运行 `./dap tui`。先不连接探针，确认可以浏览 profile。接入后查看自动检测结果，再按 R 验证手动刷新。只有一台时应自动选中，接入第二台后保持选择。按 Tab 切换并为各台选择不同的预览。拔出选中设备后，确认剩下的一台自动选中且旧预览已清除。单台重新插入时无需按 Tab。
+
+核对每台烧录器主机的模式、地址和速率。分别从 `usb` 和 `slave` 应用相同地址和速率的 profile，确认只将模式改为 `master`。在同一次连接中撤销并检查原模式。确认每次实际写入后都显示插拔提示，切换设备时提示随之切换，刷新时保留，重新插拔后清除。最后核对无线目标。
 
 Linux 挂载测试使用临时的 sysfs、挂载表和模拟命令，不会调用 `sudo`。按[配置盘挂载说明](docs/reference.md#linux-和-wsl-2-挂载配置盘)做实机验收时，检查以下场景。
 
@@ -56,7 +58,7 @@ Linux 挂载测试使用临时的 sysfs、挂载表和模拟命令，不会调�
 | `src/engine.rs`、`src/profiles.rs` | TOML 校验、profile 匹配、应用和撤销 |
 | `src/profiles/` | 本地配置迁移、共享清单获取、缓存与回滚、离线演示数据 |
 | `src/usb.rs` | USB 身份、设备筛选和备份目录命名 |
-| `src/windows.rs` | Windows 配置盘与 USB 主机识别、写入互斥 |
+| `src/windows.rs` | Windows 配置盘与烧录器主机的 USB 身份识别、写入互斥 |
 | `src/linux.rs`、`src/linux/mount.rs` | Linux 与 WSL 2 的 USB 身份识别、配置盘挂载和卸载 |
 | `src/macos.rs` | macOS 挂载盘识别和 IOKit |
 | `src/cli/args.rs`、`src/cli.rs` | clap 参数解析、命令行与 JSON 输出 |

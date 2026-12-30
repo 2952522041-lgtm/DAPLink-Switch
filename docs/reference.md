@@ -70,13 +70,13 @@ Get-Clipboard -Raw | dap sync --stdin
 
 ## 自定义 profile
 
-用 UTF-8 编辑 `~/.daplink-switch/profiles/local.toml`。每个自定义项使用一段 `[[profiles]]`，所有主机共用一份列表。例如下列两项指向同一地址，分别用于保留当前速率和显式设置 `125K`。
+用 UTF-8 编辑 `~/.daplink-switch/profiles/local.toml`。每个自定义项使用一段 `[[profiles]]`，所有烧录器主机共用一份列表。例如下列两项指向同一地址，分别用于保留当前速率和显式设置 `125K`。
 
 ```toml
 [[profiles]]
 id = "bench"
 name = "调试台"
-description = "沿用主机速率"
+description = "沿用烧录器主机速率"
 address = "0123abcd"
 rate = "keep"
 
@@ -94,9 +94,9 @@ rate = "125K"
 | `name` | 显示名，1–40 个字符，可使用中文 |
 | `description` | 单行说明，可省略或留空，最多 200 个字符 |
 | `address` | 8 位十六进制无线地址，按字符串填写，保留前导零 |
-| `rate` | [V208 无线速率](https://oshwhub.com/ylj2000/dap_v208_v305_open)可选 `2M`、`1M`、`500K`、`125K`。`keep` 表示保留设备速率，只改地址 |
+| `rate` | [V208 无线速率](https://oshwhub.com/ylj2000/dap_v208_v305_open)可选 `2M`、`1M`、`500K`、`125K`。`keep` 保留设备速率，仍会设置地址和 `master` 模式 |
 
-本地和共享清单各限 100 项、64 KiB。允许重复记录，保留各文件内的顺序和数量。地址相同且速率匹配或指定 `keep` 的所有项同时标为「当前」。例如设备的实读值为 `0123abcd` 和 `125K` 时，以上两项都匹配。改为 `2M` 后只匹配 `bench`。
+本地和共享清单各限 100 项、64 KiB。允许重复记录，保留各文件内的顺序和数量。仅当模式为 `master` 时，地址相同且速率匹配或指定 `keep` 的所有项同时标为「当前」。例如设备的实读值为 `master`、`0123abcd` 和 `125K` 时，以上两项都匹配。改为 `2M` 后只匹配 `bench`。
 
 `dap set bench` 需在两份清单中唯一命中。可用 `dap set local/bench` 或 `dap set shared/bench` 限定来源。若仍重名，命令列出候选项并停止，请用 TUI 逐行选择。来源和序号由程序生成，无需写入 TOML。
 
@@ -104,7 +104,7 @@ rate = "125K"
 
 ## 设备识别与筛选
 
-`dap status` 和 `dap list` 列出当前设备和全部 profile。每台设备单独显示盘符或挂载点、实读地址、速率和匹配的 profile。多台主机可共用同一 profile，也可以分别应用不同的 profile。
+`dap status` 和 `dap list` 列出当前设备和全部 profile。每台烧录器主机单独显示盘符或挂载点、配置文件中的模式、地址、速率和匹配的 profile。多台设备可共用同一 profile，也可以分别应用不同的 profile。
 
 | 参数 | 示例 | 含义 |
 | --- | --- | --- |
@@ -126,41 +126,43 @@ dap undo --busid 1-1
 
 ## 写入与撤销
 
-工具仅写入具有 Horco CMSIS-DAP V208 标识、FAT 配置盘可写、`[base] mode=master` 的主机。先核对设备和当前配置，备份原始 `CONF.TXT`，再修改 `[base] addr` 和需要更新的 `[advance] rate`。即使地址相同，速率有变化也会写入。无需变更则跳过备份和写入。完成后关闭文件并逐字节回读，核对注释、换行、`esp_down` 等其余内容均未改变。
+烧录器主机须具有 Horco CMSIS-DAP V208 标识和可写的 FAT 配置盘。`[base] mode` 支持 `master`、`usb`、`slave`，Linux 和 WSL 2 的 `dap mount` 也接受这三种模式。
 
-速率字段缺失或值未知时只允许应用 `keep`。重复的 `rate`、`[advance]` 等歧义会阻止写入。无线对端的速率需自行核对，工具只操作选中的主机。
+**应用 profile 时会将模式设为 `master`**，同时按 profile 设置 `[base] addr` 和 `[advance] rate`。即使地址和速率已匹配，`usb` 或 `slave` 仍需写入模式。三项都匹配时跳过备份和写入。写入前重新核对设备、模式、地址和速率，备份原始 `CONF.TXT`。完成后关闭文件并逐字节回读，核对注释、换行、`esp_down` 等其余内容均未改变。
 
-`dap undo` 仅在**同一次 USB 连接中**可用。固定速率操作要求当前地址和速率均与最近写入结果一致，撤销后恢复原地址与速率。`keep` 操作只核对和恢复地址。原 profile 被删除或修改后，仍可按备份撤销。重新插拔、换口或无法辨认连接时，保留原始备份供手动检查，停用对应的撤销记录。
+速率字段缺失或值未知时只允许应用 `keep`。重复的 `rate`、`[advance]` 等歧义会阻止写入。无线对端的速率需自行核对，工具只操作选中的烧录器主机。
 
-**切换或撤销成功后，先按平台要求卸载或弹出配置盘，再手动重新插拔电脑端的 DAPLink。** 烧录前核对实际连接的目标板。
+`dap undo` 仅在**同一次 USB 连接中**可用。当前模式和地址须与最近写入结果一致，撤销后恢复原模式和地址。固定速率操作还会核对和恢复速率，`keep` 操作保留当前速率。原 profile 被删除或修改后，仍可按备份撤销。重新插拔、换口或无法辨认连接时，保留原始备份供手动检查，停用对应的撤销记录。
+
+**切换或撤销实际写入并校验成功后，按平台要求卸载或弹出配置盘，再手动重新插拔烧录器主机，配置才会生效。** 终端中的「模式」显示 `CONF.TXT` 的值。重新上电后请核对实际连接的目标板。
 
 ## 交互界面
 
 运行 `dap tui`，或在交互式终端直接运行 `dap`。Windows 也可双击 `dap.exe`。推荐使用 80 列 × 24 行或更大的窗口。较矮的窗口会缩小行距，低于 40 列 × 13 行时暂停写入。
 
-- 上方每台主机占一行。`›` 标出选中的主机。用方向键选择配置后，在该主机下方对照「当前」与「目标」的地址和速率。目标为 `keep` 时显示设备原速率和「保持」。
+- 上方每台烧录器主机占一行。`›` 标出当前选择。用方向键选择配置后，对照「当前」与「目标」的模式、地址和速率。目标为 `keep` 时显示设备原速率，空间足够时会标注「保持」。
 - 下方列出共享与本地 profile。「当前」标出所有实读匹配项，`›` 标出正在浏览的一行。`2 / 12` 表示光标位于 12 项中的第 2 项。长列表随光标滚动。
-- 底部显示操作结果和快捷键。彩色模式下，亮青色突出选中行和建议的下一步，绿色标出当前值。关闭颜色后仍可通过文字和光标核对。
+- 底部显示操作结果和快捷键。亮青色突出选中行和建议的下一步，绿色标出当前值。写入并校验成功后，黄色提示条提醒手动重新插拔。提示按设备分别显示，浏览和刷新时保留，断开或重连后清除。关闭颜色后仍可通过文字和光标核对。
 
 | 按键 | 操作 |
 | --- | --- |
-| Tab | 在主机之间切换，保留各台的预览 |
-| ↑ / ↓ 或 k / j | 浏览上一个或下一个 profile。选中主机后可预览地址和速率变化 |
+| Tab | 在烧录器主机之间切换，保留各台的预览 |
+| ↑ / ↓ 或 k / j | 浏览上一个或下一个 profile。选中设备后可预览模式、地址和速率变化 |
 | Home / End | 选择第一个或最后一个 profile |
-| Enter | 将明确选过的 profile 应用到选中的主机 |
-| U | 撤销选中主机在本次连接中的最近一次写入 |
+| Enter | 将明确选过的 profile 应用到选中的烧录器主机，模式设为 `master` |
+| U | 撤销该设备在本次连接中的最近一次写入，恢复原模式 |
 | S | 在后台同步共享清单，下载时仍可浏览当前列表。演示模式禁用 |
 | P | 打开粘贴导入页。演示模式只更新临时清单 |
 | R | 立即重新检测设备和配置文件 |
 | Q / Esc | 退出 |
 
-界面约每 2 秒在后台检测一次。没有设备、扫描失败或 USB 筛选未唯一命中时，可以继续浏览本地 profile，查看提示并等待重试。显式筛选始终有效。检测到只读盘或非主机时，界面显示原因并阻止写入。
+界面约每 2 秒在后台检测一次。没有设备、扫描失败或 USB 筛选未唯一命中时，可以继续浏览本地 profile，查看提示并等待重试。显式筛选始终有效。检测到只读盘或无效配置时，界面显示原因并阻止写入。
 
-第一次检测到主机时，只有一台就自动选中，多台则按 Tab 选择。离线浏览的选择不会带到新设备。选中设备断开或换插后，要按 Tab 重新选择。即使只剩一台，也不会接替断开设备的选择。
+只有一台烧录器主机时自动选中，包括断开后只剩一台或重新接入一台时。多台且没有当前选择时按 Tab 选择。新增设备不会抢走已有选择。自动换台时会清空新选中设备的旧预览，离线浏览的选择也不会带到新设备。
 
-选中主机后，默认显示当前匹配项。未匹配时，根据实读地址和速率选择目标。应用前请核对预览中的原值和目标值。`keep` 保留设备速率。修改或删除正在预览的 profile 会取消对应预览，按方向键重新选择后才能应用。
+选中烧录器主机后，默认显示当前匹配项。应用前请核对预览中的原值和目标值。模式、地址或速率被其他程序更改，或预览中的 profile 被修改或删除时，旧预览失效。请用方向键重新选择。
 
-`dap tui --demo` 模拟一台主机，`dap tui --demo-multi` 模拟两台序列号相同、USB 位置不同的主机。演示只使用临时模拟清单，退出后清除。
+`dap tui --demo` 模拟一台烧录器主机。`dap tui --demo-multi` 模拟两台序列号相同、USB 位置不同的设备，第一台为 `master`，第二台为 `usb`。演示仅修改临时副本，不会提醒插拔。
 
 ## 脚本与 Agent
 
@@ -169,11 +171,12 @@ dap --demo-multi status --json
 dap --demo-multi set central --busid 1-2 --expect 1af12ab4 --expect-rate 500K --json
 ```
 
-实机调用时先检查 `dap status --json` 的 `State.Warning`，从 `State.Devices` 中选择 `Ready=true` 的主机。建议将返回的四项 USB 信息作为筛选条件传给 `set` 或 `undo`。`--expect` 核对当前地址，`--expect-rate` 核对当前速率，任一不符即停止。
+实机调用时先检查 `dap status --json` 的 `State.Warning`，从 `State.Devices` 中选择 `Ready=true` 的烧录器主机并核对 `Mode`。`usb`、`slave` 也可能可写。建议将返回的四项 USB 信息作为筛选条件传给 `set` 或 `undo`。`--expect` 核对当前地址，`--expect-rate` 核对当前速率，任一不符即停止。
 
 - `State.Profiles` 每项包含 `Id`、`Name`、`Description`、`Address`、`Rate`、`Source` 和 `Index`。`Source` 取 `local` 或 `shared`，替代旧版 `BuiltIn`。`Index` 是从 1 开始的文件内位置，只在本次读取中有效。
-- `State.Devices` 每项包含 `Vid`、`Pid`、`Serial`、`BusId`、`Drive`、`Mode`、`ProfileMatches`、`Address`、`Rate`、`Ready`、`Issue`、`UndoAddress`、`UndoRate`。`ProfileMatches` 数组替代旧版 `ProfileId`，每项包含 `Source`、`Id` 和 `Index`，无匹配时为 `[]`。`UndoAddress` 为 `null` 时不可撤销，有地址但 `UndoRate` 为 `null` 时只撤销地址。
-- `set` 和 `undo` 的 `Changed` 表示是否实际写入。`Changed=true` 时请提示操作者卸载配置盘、重新插拔并核对目标。`RadioVerified` 始终为 `false`。
+- `State.Devices` 每项包含 `Vid`、`Pid`、`Serial`、`BusId`、`Drive`、`Mode`、`ProfileMatches`、`Address`、`Rate`、`Ready`、`Issue`、`UndoMode`、`UndoAddress`、`UndoRate`。`ProfileMatches` 数组替代旧版 `ProfileId`，每项包含 `Source`、`Id` 和 `Index`。无匹配或模式为 `usb`、`slave` 时返回 `[]`。
+- `UndoMode` 和 `UndoAddress` 给出撤销后恢复的模式和地址。两者为 `null` 时不可撤销。可撤销但 `UndoRate` 为 `null` 时保留当前速率。
+- `set` 和 `undo` 的 `Changed` 表示是否实际写入，包括只改模式。实机写入成功时 `Message` 包含插拔提示，请提醒操作者按平台要求卸载或弹出配置盘、重新插拔并核对目标。`RadioVerified` 始终为 `false`。
 - Linux 和 WSL 2 仅在 `State.Devices` 中列出已挂载配置盘，未挂载的设备信息见 `State.Warning`。`mount` 和 `unmount` 的 `Changed` 表示挂载状态是否改变。
 - `dap config --json` 返回主配置 `Path`、各目录及用途 `Paths`、`Subscription`、`CacheSource`、`UpdateMethod`、`SyncedAt`、`LocalCount`、`SharedCount`。`Changed` 表示是否创建或迁移了文件。
 - `UpdateMethod` 区分 `github` 和 `manual`，`SyncedAt` 保存最近一次成功更新的 UTC 时间。没有更新记录时两者均为 `null`。`dap status --json` 的 `State` 也包含这两项。
@@ -188,10 +191,10 @@ dap --demo-multi set central --busid 1-2 --expect 1af12ab4 --expect-rate 500K --
 
 | 环境 | 配置 |
 | --- | --- |
-| Windows | 写入校验完成后手动重新插拔主机，无需管理员权限 |
+| Windows | 写入校验完成后手动重新插拔烧录器主机，无需管理员权限 |
 | WSL 2 | 安装 Linux 版，先转发 USB，再检查配置盘。设备仍归 Windows 使用时，可在 Windows 中直接运行 `dap.exe` |
 | Linux | 接入设备，检查 FAT 配置盘是否已挂载并可读写 |
-| macOS | 配置盘需挂载到 `/Volumes` 下并可读写。完成写入后先弹出配置盘，再手动重新插拔主机 |
+| macOS | 配置盘需挂载到 `/Volumes` 下并可读写。完成写入后先弹出配置盘，再手动重新插拔烧录器主机 |
 
 另见[硬件配置说明](https://oshwhub.com/ylj2000/dap_v208_v305_open)。
 
@@ -215,8 +218,8 @@ usbipd list
 以下命令在 Linux 终端执行。使用便携包时将 `dap` 换成 `./dap`。请以普通用户运行，避免将预设和备份写到 root 的用户目录。
 
 1. 用 `dap status` 查看设备。若已挂载，直接使用。若尚未挂载，运行 `dap mount`。查询、TUI 刷新和切换都不会自动挂载或提权。
-2. 用 `dap status` 核对主机。TUI 已打开时可以在另一个终端挂载，等待自动检测或按 R 刷新。停止调试、烧录和串口通信后再切换。
-3. 看到「已写入并校验」后运行 `dap unmount`，成功后手动重新插拔主机。由桌面环境或其他工具挂载的盘，使用原工具卸载。卸载失败时检查是否有进程正在使用配置盘。
+2. 用 `dap status` 核对烧录器主机。TUI 已打开时可以在另一个终端挂载，等待自动检测或按 R 刷新。停止调试、烧录和串口通信后再切换。
+3. 看到「已写入并校验」后运行 `dap unmount`，成功后手动重新插拔烧录器主机。由桌面环境或其他工具挂载的盘，使用原工具卸载。卸载失败时检查是否有进程正在使用配置盘。
 
 `mount` 和 `unmount` 使用[同一组筛选条件](#设备识别与筛选)，候选范围包含已挂载和未挂载的配置盘。以下用 `1-2` 举例，请替换为本机的实际 Bus ID。
 
