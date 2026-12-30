@@ -27,7 +27,7 @@ impl Fixture {
             table,
             dev,
         };
-        f.add("usb1", "sda", dev, SN)?;
+        f.add("1-1", "sda", dev, SN)?;
         Ok(f)
     }
 
@@ -51,7 +51,9 @@ impl Fixture {
     }
 
     fn managed(&self) -> PathBuf {
-        self.tmp.path().join("daplink-switch-1000-0123ABCD")
+        self.tmp
+            .path()
+            .join("daplink-switch-1000-FAED-4873-0123ABCD-1-1")
     }
 
     fn mounted(&self, root: &Path) -> Result<()> {
@@ -69,6 +71,27 @@ impl Fixture {
     }
 }
 
+fn serial(sn: &str) -> Filter {
+    let mut filter = Filter::default();
+    filter.set("--serial", sn).unwrap();
+    filter
+}
+
+#[test]
+fn same_serial_different_ports_have_separate_mounts() -> Result<()> {
+    let f = Fixture::new()?;
+    f.add("1-2", "sdb", f.dev + 1, SN)?;
+    let disks = candidates(&f.sys)?;
+    assert!(select(&disks, &serial(SN)).is_err());
+    let mut filter = serial(SN);
+    filter.set("--busid", "1-2")?;
+    filter.set("--vid", "faed")?;
+    filter.set("--pid", "4873")?;
+    assert_eq!(select(&disks, &filter)?.dev, f.dev + 1);
+    assert_ne!(disks[0].usb.key()?, disks[1].usb.key()?);
+    Ok(())
+}
+
 fn key(dev: u64) -> String {
     format!("{}:{}", libc::major(dev), libc::minor(dev))
 }
@@ -76,22 +99,25 @@ fn key(dev: u64) -> String {
 #[test]
 fn select_whole_disk_or_unique_partition_by_usb_serial() -> Result<()> {
     let f = Fixture::new()?;
-    assert_eq!(select(&candidates(&f.sys)?, None)?.dev, f.dev);
-    f.add("usb1", "sda/sda1", f.dev + 1, SN)?;
+    assert_eq!(select(&candidates(&f.sys)?, &Filter::default())?.dev, f.dev);
+    f.add("1-1", "sda/sda1", f.dev + 1, SN)?;
     let disks = candidates(&f.sys)?;
-    assert_eq!(select(&disks, None)?.dev, f.dev + 1);
-    f.add("usb2", "sdb", f.dev + 2, "12345678")?;
+    assert_eq!(select(&disks, &Filter::default())?.dev, f.dev + 1);
+    f.add("1-2", "sdb", f.dev + 2, "12345678")?;
     let disks = candidates(&f.sys)?;
-    assert!(select(&disks, None).is_err());
-    assert!(select(&disks, Some("00000000")).is_err());
-    assert_eq!(select(&disks, Some(SN))?.dev, f.dev + 1);
+    assert!(select(&disks, &Filter::default()).is_err());
+    assert!(select(&disks, &serial("00000000")).is_err());
+    assert_eq!(select(&disks, &serial(SN))?.dev, f.dev + 1);
     let msg = hint(&f.sys, &[]);
     assert!(msg.contains("--serial") && msg.contains(SN) && msg.contains("12345678"));
-    f.add("usb1", "sda/sda2", f.dev + 3, SN)?;
-    assert!(select(&candidates(&f.sys)?, Some(SN)).is_err());
-    fs::write(f.tmp.path().join("usb1/idProduct"), "1234")?;
-    assert_eq!(select(&candidates(&f.sys)?, None)?.serial, "12345678");
-    fs::write(f.tmp.path().join("usb2/serial"), "../../oops")?;
+    f.add("1-1", "sda/sda2", f.dev + 3, SN)?;
+    assert!(select(&candidates(&f.sys)?, &serial(SN)).is_err());
+    fs::write(f.tmp.path().join("1-1/idProduct"), "1234")?;
+    assert_eq!(
+        select(&candidates(&f.sys)?, &Filter::default())?.usb.serial,
+        "12345678"
+    );
+    fs::write(f.tmp.path().join("1-2/serial"), "../../oops")?;
     assert!(candidates(&f.sys)?.is_empty());
     assert!(hint(&f.sys, &[]).contains("usbipd"));
     Ok(())
@@ -102,7 +128,7 @@ fn mount_reuse_and_unmount_only_the_dedicated_volume() -> Result<()> {
     let f = Fixture::new()?;
     let v = f.volumes();
     assert!(hint(&f.sys, &[]).contains("dap mount"));
-    let result = v.change(Action::Mount, Some(SN), UID, |op, b, root| {
+    let result = v.change(Action::Mount, &serial(SN), UID, |op, b, root| {
         assert_eq!(op, Action::Mount);
         assert_eq!(b.dev, f.dev);
         assert_eq!(root, f.managed());
@@ -112,16 +138,19 @@ fn mount_reuse_and_unmount_only_the_dedicated_volume() -> Result<()> {
     let ports = super::super::scan(&fs::read(&f.table)?, &f.sys)?;
     assert_eq!(ports.len(), 1);
     assert!(hint(&f.sys, &ports).is_empty());
-    let reused = v.change(Action::Mount, None, UID, |_, _, _| {
+    let reused = v.change(Action::Mount, &Filter::default(), UID, |_, _, _| {
         panic!("already mounted")
     })?;
     assert!(!reused.changed);
     assert!(v
-        .change(Action::Unmount, None, UID + 1, |_, _, _| panic!(
-            "other user"
-        ))
+        .change(
+            Action::Unmount,
+            &Filter::default(),
+            UID + 1,
+            |_, _, _| panic!("other user")
+        )
         .is_err());
-    let result = v.change(Action::Unmount, None, UID, |op, _, root| {
+    let result = v.change(Action::Unmount, &Filter::default(), UID, |op, _, root| {
         assert_eq!(op, Action::Unmount);
         assert_eq!(root, f.managed());
         fs::write(&f.table, "")?;
@@ -129,7 +158,7 @@ fn mount_reuse_and_unmount_only_the_dedicated_volume() -> Result<()> {
     })?;
     assert!(result.changed);
     assert!(v
-        .change(Action::Unmount, None, UID, |_, _, _| panic!(
+        .change(Action::Unmount, &Filter::default(), UID, |_, _, _| panic!(
             "already detached"
         ))
         .is_err());
@@ -143,16 +172,20 @@ fn never_detach_external_or_replaced_mounts() -> Result<()> {
     let external = f.tmp.path().join("external");
     f.mounted(&external)?;
     assert!(
-        !v.change(Action::Mount, None, UID, |_, _, _| panic!("external"))
-            .unwrap()
-            .changed
+        !v.change(Action::Mount, &Filter::default(), UID, |_, _, _| panic!(
+            "external"
+        ))
+        .unwrap()
+        .changed
     );
     assert!(v
-        .change(Action::Unmount, None, UID, |_, _, _| panic!("external"))
+        .change(Action::Unmount, &Filter::default(), UID, |_, _, _| panic!(
+            "external"
+        ))
         .is_err());
     fs::write(&f.table, "")?;
     let err = v
-        .change(Action::Mount, None, UID, |op, _, root| {
+        .change(Action::Mount, &Filter::default(), UID, |op, _, root| {
             assert_eq!(op, Action::Mount, "replacement must not be detached");
             fs::write(
                 &f.table,
@@ -176,7 +209,7 @@ fn invalid_new_mount_rolls_back_and_reports_cleanup_errors() -> Result<()> {
         let mut calls = Vec::new();
         let err = f
             .volumes()
-            .change(Action::Mount, None, UID, |op, _, root| {
+            .change(Action::Mount, &Filter::default(), UID, |op, _, root| {
                 calls.push(op);
                 match op {
                     Action::Mount => {
@@ -200,7 +233,7 @@ fn invalid_new_mount_rolls_back_and_reports_cleanup_errors() -> Result<()> {
 #[test]
 fn privileged_arguments_are_bounded_and_scripts_never_prompt() {
     let device = Path::new("/dev/sda1");
-    let target = Path::new("/run/daplink-switch-1000-0123ABCD");
+    let target = Path::new("/run/daplink-switch-1000-FAED-4873-0123ABCD-1-1");
     let cmd = command(Action::Mount, device, target, UID, 1200, false);
     assert_eq!(cmd.get_program(), "/usr/bin/sudo");
     let args = cmd.get_args().collect::<Vec<_>>();

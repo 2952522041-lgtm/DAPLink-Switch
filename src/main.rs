@@ -9,6 +9,7 @@ mod files;
 mod picker;
 mod profiles;
 mod tui;
+mod usb;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -51,10 +52,14 @@ fn run(args: Vec<String>) -> Result<u8> {
     let opts = cli::Options::parse(&args)?;
     if opts.demo {
         let temp = tempfile::Builder::new().prefix("dap-demo-").tempdir()?;
-        let demo = Demo::create(temp.path())?;
+        let demo = if opts.multi {
+            Demo::multiple(temp.path())?
+        } else {
+            Demo::create(temp.path())?
+        };
         #[cfg(windows)]
         if opts.command == "gui" {
-            return desktop::run(temp.path().join("state"), &demo, opts.serial, true);
+            return desktop::run(temp.path().join("state"), &demo, opts.filter, true);
         }
         let e = Engine {
             home: temp.path().join("state"),
@@ -65,7 +70,7 @@ fn run(args: Vec<String>) -> Result<u8> {
     let home = data_dir()?;
     #[cfg(windows)]
     if opts.command == "gui" {
-        return desktop::run(home, &platform::System, opts.serial, false);
+        return desktop::run(home, &platform::System, opts.filter, false);
     }
     let e = Engine {
         home,

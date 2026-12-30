@@ -36,6 +36,22 @@ fn setup() -> Result<(tempfile::TempDir, Fake)> {
     ))
 }
 
+fn set(id: &str) -> Action {
+    Action::Set(profiles::choose(&profiles::defaults(), id).unwrap().clone())
+}
+
+fn custom(rate: &str, address: &str) -> String {
+    format!(
+        r#"[[profiles]]
+id="test"
+name="测试"
+description="自定义配置"
+address="{address}"
+rate="{rate}"
+"#
+    )
+}
+
 #[test]
 fn switch_backup_preserve_and_undo() -> Result<()> {
     let (tmp, fake) = setup()?;
@@ -46,12 +62,11 @@ fn switch_backup_preserve_and_undo() -> Result<()> {
     let d = &e.state()?.devices.remove(0);
     let orig = d.port.bytes()?;
     assert!(d.ready);
-    assert!(!e.switch(d, &d.id, false)?.changed);
-    assert!(!e.home.exists());
-    let out = e.switch(d, "375f0497", false)?;
-    assert!(out.changed);
-    assert!(out.message.contains("手动重新插拔"));
-    let dir = e.backups(&d.serial);
+    assert!(!e.switch(d, set("trident"))?.changed);
+    assert!(!e.home.join("backups").exists());
+    let out = e.switch(d, set("central"))?;
+    assert!(out.changed && out.message.contains("手动重新插拔"));
+    let dir = e.backups(&d.usb)?;
     let path = fs::read_dir(&dir)?.next().unwrap()?.path();
     assert_eq!(fs::read(path)?, orig);
     let now = String::from_utf8(d.port.bytes()?)?;
@@ -59,31 +74,116 @@ fn switch_backup_preserve_and_undo() -> Result<()> {
         now,
         String::from_utf8(orig.clone())?.replace("1af12ab4", "375f0497")
     );
-    assert!(e.switch(d, "1af12ab7", false).is_err());
+    assert!(e.switch(d, set("tele")).is_err());
     let after = &e.state()?.devices.remove(0);
-    assert_eq!(after.undo_id, d.id);
+    assert_eq!(after.undo.address.as_ref(), Some(&d.address));
     fs::write(d.port.path(), now.replace("rate=2M", "rate=1M"))?;
-    let reverted = e.switch(after, &after.undo_id, true)?;
-    assert!(reverted.changed);
-    assert!(reverted.message.contains("手动重新插拔"));
+    assert!(e.switch(after, Action::Undo).is_err());
+    assert!(e.state()?.devices[0].undo.address.is_none());
+    fs::write(d.port.path(), now)?;
+    assert!(e.switch(after, Action::Undo)?.changed);
+    assert_eq!(d.port.bytes()?, orig);
     assert_eq!(
-        String::from_utf8(d.port.bytes()?)?,
-        String::from_utf8(orig)?.replace("rate=2M", "rate=1M")
+        e.state()?.devices[0].undo.address.as_deref(),
+        Some("375f0497")
     );
-    assert_eq!(e.state()?.devices[0].undo_id, "375f0497");
     Ok(())
 }
 
 #[test]
-fn no_probe_for_profile_edits() -> Result<()> {
+fn rates_round_trip_even_after_profile_edit_or_config_error() -> Result<()> {
+    for rate in ["1M", "500K", "125K"] {
+        let (tmp, h) = setup()?;
+        let e = Engine {
+            home: tmp.path().join("state"),
+            host: &h,
+        };
+        let (path, _) = profiles::init(&e.home)?;
+        fs::write(&path, custom(rate, "1af12ab4"))?;
+        let mut state = e.state()?;
+        let profile = state.profiles.pop().unwrap();
+        let d = state.devices.remove(0);
+        let orig = d.port.bytes()?;
+        fs::write(&path, custom(rate, "00000000"))?;
+        assert!(e.switch(&d, Action::Set(profile.clone())).is_err());
+        assert_eq!(d.port.bytes()?, orig);
+        fs::write(&path, custom(rate, "1af12ab4"))?;
+        assert!(e.switch(&d, Action::Set(profile))?.changed);
+        let now = e.state()?.devices.remove(0);
+        assert_eq!(now.profile_id.as_deref(), Some("test"));
+        assert_eq!(now.rate, rate);
+        assert_eq!(now.undo.rate.as_deref(), Some("2M"));
+        fs::write(&path, "invalid TOML")?;
+        let mut invalid = e.state()?;
+        assert!(invalid.profiles.is_empty());
+        assert!(invalid.warning.contains("config.toml"));
+        let d = invalid.devices.remove(0);
+        assert_eq!(d.rate, rate);
+        assert!(e.switch(&d, set("tele")).is_err());
+        assert!(e.switch(&d, Action::Undo)?.changed);
+        assert_eq!(d.port.bytes()?, orig);
+    }
+    Ok(())
+}
+
+#[test]
+fn keep_undo_does_not_overwrite_rate() -> Result<()> {
     let (tmp, h) = setup()?;
     let e = Engine {
         home: tmp.path().join("state"),
         host: &h,
     };
-    e.edit("自定义", Some("FFFFFFFF"))?;
-    e.edit("自定义", None)?;
-    assert_eq!(h.calls.get(), 0);
+    let (path, _) = profiles::init(&e.home)?;
+    fs::write(path, custom("keep", "12345678"))?;
+    let mut state = e.state()?;
+    let d = &state.devices[0];
+    e.switch(d, Action::Set(state.profiles.pop().unwrap()))?;
+    assert_eq!(e.state()?.devices[0].profile_id.as_deref(), Some("test"));
+    fs::write(
+        d.port.path(),
+        String::from_utf8(d.port.bytes()?)?.replace("2M", "1M"),
+    )?;
+    let changed = e.state()?.devices.remove(0);
+    assert!(changed.undo.rate.is_none());
+    e.switch(&changed, Action::Undo)?;
+    let after = e.state()?.devices.remove(0);
+    assert_eq!(after.rate, "1M");
+    assert_eq!(after.address, d.address);
+    Ok(())
+}
+
+#[test]
+fn different_port_or_reconnection_never_inherits_undo() -> Result<()> {
+    let (tmp, mut h) = setup()?;
+    let home = tmp.path().join("state");
+    let e = Engine {
+        home: home.clone(),
+        host: &h,
+    };
+    e.switch(&e.state()?.devices[0], set("central"))?;
+    let after = e.state()?.devices.remove(0);
+    assert!(after.undo.address.is_some());
+    let original = h.ports[0].clone();
+    for kind in ["port", "connection", "unsupported", "missing", "pid"] {
+        let mut p = original.clone();
+        match kind {
+            "port" => p.usb.bus_id = "1-9".into(),
+            "connection" => p.connection = Some("new".into()),
+            "unsupported" => p.connection = None,
+            "pid" => p.usb.pid = "4874".into(),
+            _ => p.usb.bus_id.clear(),
+        }
+        h.ports[0] = p;
+        let e = Engine {
+            home: home.clone(),
+            host: &h,
+        };
+        let d = e.state()?.devices.remove(0);
+        assert_eq!(d.ready, kind != "missing");
+        assert!(d.undo.address.is_none());
+        assert!(e.switch(&after, Action::Undo).is_err());
+        assert!(e.switch(&d, Action::Undo).is_err());
+    }
     Ok(())
 }
 
@@ -97,7 +197,7 @@ fn disconnect_after_backup_blocks_write() -> Result<()> {
     };
     let d = e.state()?.devices.remove(0);
     let before = d.port.bytes()?;
-    assert!(e.switch(&d, "375f0497", false).is_err());
+    assert!(e.switch(&d, set("central")).is_err());
     assert_eq!(d.port.bytes()?, before);
     Ok(())
 }
@@ -134,7 +234,7 @@ fn deny_duplicate_slave_wired_readonly_invalid_marker() -> Result<()> {
         let data = format!("[base]\naddr=12345678\nmode={mode}\n");
         fs::write(&f, &data)?;
         let d = e.state()?.devices.remove(0);
-        assert!(e.switch(&d, "375f0497", false).is_err());
+        assert!(e.switch(&d, set("central")).is_err());
         assert_eq!(fs::read(&f)?, data.as_bytes());
     }
     fs::write(&f, orig)?;
@@ -154,14 +254,14 @@ fn fail_closed_at_every_recheck() -> Result<()> {
         };
         let d = &e.state()?.devices.remove(0);
         let before = d.port.bytes()?;
-        let err = e.switch(d, "1af12ab7", false).unwrap_err();
+        let err = e.switch(d, set("tele")).unwrap_err();
         if step < 5 {
             assert_eq!(d.port.bytes()?, before);
         } else {
             assert!(err.to_string().contains("备份"));
             assert_eq!(
-                files::previous(&e.backups(&d.serial), "1af12ab7"),
-                Some("1af12ab4".into())
+                e.state()?.devices[0].undo.address.as_deref(),
+                Some("1af12ab4")
             );
         }
     }
@@ -177,14 +277,16 @@ fn block_unsaved_target_failed_backup_and_parallel_writer() -> Result<()> {
     };
     let d = &e.state()?.devices.remove(0);
     let old = d.port.bytes()?;
-    assert!(e.switch(d, "11223344", false).is_err());
-    assert!(e.switch(d, "375f0497", true).is_err());
+    let mut forged = profiles::defaults().remove(0);
+    forged.address = "11223344".into();
+    assert!(e.switch(d, Action::Set(forged)).is_err());
+    assert!(e.switch(d, Action::Undo).is_err());
     {
         let _held = files::session_lock(&e.home)?;
-        assert!(e.switch(d, "1af12ab7", false).is_err());
+        assert!(e.switch(d, set("tele")).is_err());
     }
     fs::write(e.home.join("backups"), "unavailable")?;
-    assert!(e.switch(d, "1af12ab7", false).is_err());
+    assert!(e.switch(d, set("tele")).is_err());
     assert_eq!(d.port.bytes()?, old);
     Ok(())
 }

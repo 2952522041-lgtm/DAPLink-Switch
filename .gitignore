@@ -7,7 +7,7 @@
 .DS_Store
 /CONF.TXT
 /README.TXT
-/favorites.json
+/config.toml
 /backups/
 *.lock.tmp
 .env

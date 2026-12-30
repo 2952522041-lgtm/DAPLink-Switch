@@ -147,7 +147,7 @@ impl Canvas {
             if v.demo {
                 "离线演示"
             } else {
-                "无线地址切换"
+                "无线配置切换"
             },
             15,
             400,
@@ -170,11 +170,11 @@ impl Canvas {
                 .state
                 .profiles
                 .iter()
-                .find(|p| p.id == d.id)
+                .find(|p| Some(&p.id) == d.profile_id.as_ref())
                 .map(|p| p.name.as_str())
-                .unwrap_or("未命名");
-            let name = if !d.id.is_empty() {
-                format!("{name}    {}", d.id)
+                .unwrap_or("未匹配");
+            let name = if !d.address.is_empty() {
+                format!("{name}    {}   {}", d.address, d.rate)
             } else {
                 "配置不可用".into()
             };
@@ -190,7 +190,7 @@ impl Canvas {
                     "暂不可写"
                 },
                 name,
-                format!("{sn}    ·    SN  {}    ·    {}", d.serial, d.rate),
+                format!("{}    ·    {sn}", d.usb),
                 if d.ready { 0x5ee5c5 } else { 0xffba78 },
             )
         } else if multi {
@@ -217,7 +217,7 @@ impl Canvas {
         };
         self.card(rect(41, 91, 8, 8), 4, accent, accent);
         self.text(rect(57, 81, 260, 27), badge, 13, 400, 0xd6e2ef, 0);
-        if !multi || v.pinned {
+        if !multi || v.filter.active() {
             self.text(
                 rect(277, 81, 185, 27),
                 "Horco  /  V208",
@@ -229,7 +229,7 @@ impl Canvas {
         }
         self.text(rect(40, 106, 420, 39), &heading, 24, 700, WHITE, 0);
         self.text(rect(41, 143, 418, 30), &detail, 13, 400, 0xc3d2e3, 0);
-        self.text(rect(23, 187, 165, 36), "目标地址", 15, 700, INK, 0);
+        self.text(rect(23, 187, 165, 36), "选择 Profile", 15, 700, INK, 0);
         let hint = if v.demo {
             "仅修改临时副本"
         } else {
@@ -271,7 +271,9 @@ impl Canvas {
             let Some(p) = v.state.profiles.get(i) else {
                 return;
             };
-            let active = v.selected().is_some_and(|d| d.id == p.id);
+            let active = v
+                .selected()
+                .is_some_and(|d| d.profile_id.as_ref() == Some(&p.id));
             let (fill, edge) = if active {
                 (0xe4f7f1, 0x72cabb)
             } else if down {
@@ -294,8 +296,15 @@ impl Canvas {
                 ink,
                 DT_CENTER,
             );
-            self.text(rect(59, 0, 153, 54), &p.name, 17, 600, INK, 0);
-            self.text(rect(216, 1, 124, 54), &p.id, 17, 400, HINT, 0);
+            self.text(rect(59, 0, 134, 54), &p.name, 17, 600, INK, 0);
+            self.text(
+                rect(193, 1, 155, 54),
+                &format!("{}  {}", p.address, p.rate),
+                16,
+                400,
+                HINT,
+                0,
+            );
             let status = if active {
                 "当前配置"
             } else if enabled {
@@ -316,14 +325,7 @@ impl Canvas {
                 SCAN => "重新检测".to_string(),
                 PICK => "选择主机".to_string(),
                 UNDO => {
-                    if let Some(d) = v.selected().filter(|d| !d.undo_id.is_empty()) {
-                        let prev = v
-                            .state
-                            .profiles
-                            .iter()
-                            .find(|p| p.id == d.undo_id)
-                            .map(|p| &p.name)
-                            .unwrap_or(&d.undo_id);
+                    if let Some(prev) = v.selected().and_then(|d| d.undo_label()) {
                         format!("撤销至 {prev}")
                     } else {
                         "撤销上次切换".into()

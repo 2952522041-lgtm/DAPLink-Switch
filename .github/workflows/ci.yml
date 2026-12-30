@@ -44,7 +44,8 @@ jobs:
           persist-credentials: false
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - run: cargo run --release --locked -- --demo 2 --json
+      - run: cargo run --release --locked -- --demo set central --json
+      - run: cargo run --release --locked -- --demo-multi set trident --busid 1-2 --expect-rate 500K --json
       - name: Build the standalone desktop app
         if: runner.os == 'Windows'
         run: cargo build --release --locked --features desktop --target-dir dist/desktop

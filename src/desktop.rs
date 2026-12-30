@@ -1,7 +1,8 @@
 //! Windows desktop entry. UI and device I/O are deliberately on different threads.
 use crate::{
-    engine::{Device, Engine, Host, Outcome, State},
-    profiles, windows,
+    engine::{Action, Device, Engine, Host, Outcome, State},
+    usb::{Filter, Usb},
+    windows,
     windows::wide,
 };
 use anyhow::{ensure, Result};
@@ -40,7 +41,7 @@ const CLASS: *const u16 = w!("DapLinkSwitch.Desktop");
 
 pub fn launch_args(mut args: Vec<String>) -> (Vec<String>, bool) {
     // A double click creates a private console. Never detach a shared terminal.
-    let plain = args.is_empty() || args == ["--demo"];
+    let plain = args.is_empty() || args == ["--demo"] || args == ["--demo-multi"];
     let mut list = [0u32; 2];
     let own = plain && unsafe { GetConsoleProcessList(list.as_mut_ptr(), 2) } == 1;
     if plain && (cfg!(feature = "desktop") || own) {
@@ -69,23 +70,23 @@ pub fn startup_error(message: &str) {
 
 enum Job {
     Scan,
-    Change(Box<Device>, String, bool),
+    Change(Box<Device>, Action),
 }
 
 fn perform(engine: &Engine, job: Job, demo: bool) -> Result<Outcome> {
     match job {
         Job::Scan => Ok(Outcome::note("")),
-        Job::Change(d, target, undo) => {
+        Job::Change(d, action) => {
             let _gate = if demo { None } else { Some(windows::lock()?) };
-            engine.switch(&d, &target, undo)
+            engine.switch(&d, action)
         }
     }
 }
 
 struct View {
     state: State,
-    selected: Option<String>,
-    pinned: bool,
+    selected: Option<Usb>,
+    filter: Filter,
     demo: bool,
     busy: bool,
     writing: bool,
@@ -95,13 +96,9 @@ struct View {
 impl View {
     fn new() -> Self {
         Self {
-            state: State {
-                profiles: profiles::defaults(),
-                devices: Vec::new(),
-                warning: String::new(),
-            },
+            state: State::default(),
             selected: None,
-            pinned: false,
+            filter: Filter::default(),
             demo: false,
             busy: false,
             writing: false,
@@ -110,8 +107,7 @@ impl View {
         }
     }
     fn selected(&self) -> Option<&Device> {
-        let serial = self.selected.as_ref()?;
-        self.state.devices.iter().find(|d| &d.serial == serial)
+        self.state.device(self.selected.as_ref())
     }
     fn enabled(&self, id: usize) -> bool {
         if self.busy {
@@ -119,16 +115,16 @@ impl View {
         }
         match id {
             SCAN | MORE => true,
-            PICK => self.state.devices.len() > 1 && !self.pinned,
+            PICK => self.state.devices.len() > 1 && !self.filter.active(),
             _ => self.selected().is_some_and(|d| {
                 d.ready
                     && match id {
-                        UNDO => !d.undo_id.is_empty(),
+                        UNDO => d.undo.address.is_some(),
                         FIRST..=203 => self
                             .state
                             .profiles
                             .get(id - FIRST)
-                            .is_some_and(|p| p.id != d.id),
+                            .is_some_and(|p| d.profile_id.as_ref() != Some(&p.id)),
                         _ => false,
                     }
             }),
@@ -145,26 +141,16 @@ impl View {
                 format!("{e:#}")
             }
         };
-        match state {
+        match state.and_then(|s| s.select(&self.filter)) {
             Err(e) => {
                 self.state.devices.clear();
                 self.error = true;
                 self.note.push_str(&format!(" 检测失败。{e:#}"));
             }
-            Ok(mut state) => {
-                if self.pinned {
-                    state
-                        .devices
-                        .retain(|p| Some(&p.serial) == self.selected.as_ref());
-                }
-                if !self.pinned
-                    && !state
-                        .devices
-                        .iter()
-                        .any(|d| Some(&d.serial) == self.selected.as_ref())
-                {
+            Ok(state) => {
+                if state.device(self.selected.as_ref()).is_none() {
                     self.selected = if state.devices.len() == 1 {
-                        Some(state.devices[0].serial.clone())
+                        Some(state.devices[0].usb.clone())
                     } else {
                         None
                     };
@@ -188,9 +174,9 @@ thread_local! {static VIEW:RefCell<View>=RefCell::new(View::new());}
 const CONTROLS: &[(usize, &str, i32, i32, i32, i32)] = &[
     (SCAN, "重新检测", 382, 19, 100, 34),
     (PICK, "选择主机", 383, 87, 83, 28),
-    (201, "Trident 1af12ab4", 22, 225, 460, 55),
-    (202, "Central 375f0497", 22, 286, 460, 55),
-    (203, "Tele 1af12ab7", 22, 347, 460, 55),
+    (201, "Trident 1af12ab4 2M", 22, 225, 460, 55),
+    (202, "Central 375f0497 2M", 22, 286, 460, 55),
+    (203, "Tele 1af12ab7 2M", 22, 347, 460, 55),
     (UNDO, "撤销上次切换", 22, 469, 188, 34),
     (MORE, "更多操作", 368, 469, 114, 34),
 ];
@@ -202,7 +188,7 @@ fn repaint(hwnd: HWND) {
             if id == PICK {
                 ShowWindow(
                     b,
-                    if v.state.devices.len() > 1 && !v.pinned {
+                    if v.state.devices.len() > 1 && !v.filter.active() {
                         SW_SHOWNA
                     } else {
                         SW_HIDE
@@ -230,12 +216,12 @@ fn action(hwnd: HWND, id: usize) -> Option<Job> {
             v.state
                 .devices
                 .iter()
-                .map(|d| format!("{}    {}    {}", d.serial, d.drive, d.id))
+                .map(|d| crate::cli::clean(&d.label()))
                 .collect::<Vec<_>>()
         });
         if let Ok(Some(index)) = crate::picker::choose("选择主机", &ports) {
             VIEW.with_borrow_mut(|v| {
-                v.selected = v.state.devices.get(index).map(|d| d.serial.clone());
+                v.selected = v.state.devices.get(index).map(|d| d.usb.clone());
             });
             return Some(Job::Scan);
         }
@@ -257,16 +243,16 @@ fn action(hwnd: HWND, id: usize) -> Option<Job> {
         if !extra.is_empty() {
             let mut items: Vec<_> = extra
                 .iter()
-                .map(|p| format!("切换到 {}    {}", p.name, p.id))
+                .map(|p| format!("应用 {}", p.label()))
                 .collect();
             items.push("查看状态与帮助".to_string());
             let i = crate::picker::choose("更多操作", &items).ok()??;
             if let Some(profile) = extra.get(i) {
-                return Some(Job::Change(device?, profile.id.clone(), false));
+                return Some(Job::Change(device?, Action::Set(profile.clone())));
             }
         }
         let msg = format!(
-            "{}\n\n切换前请停止调试、烧录和串口通信。写入后请手动重新插拔主机，并核对实际连接的目标板。\n\n在终端用 dap add 名称 8位ID 添加预设，刷新后在更多操作中选择。\n\nDAPLink Switch {}",
+            "{}\n\n切换前请停止调试、烧录和串口通信。写入后请手动重新插拔主机，并核对实际连接的目标板。\n\n运行 dap config 查看 TOML 路径。编辑保存后重新检测，在更多操作中选择自定义 profile。\n\nDAPLink Switch {}",
             note.trim(), env!("CARGO_PKG_VERSION")
         );
         unsafe {
@@ -280,12 +266,12 @@ fn action(hwnd: HWND, id: usize) -> Option<Job> {
         return None;
     }
     let d = device?;
-    let target = if id == UNDO {
-        d.undo_id.clone()
+    let action = if id == UNDO {
+        Action::Undo
     } else {
-        VIEW.with_borrow(|v| v.state.profiles.get(id - FIRST).map(|p| p.id.clone()))?
+        Action::Set(VIEW.with_borrow(|v| v.state.profiles.get(id - FIRST).cloned())?)
     };
-    Some(Job::Change(d, target, id == UNDO))
+    Some(Job::Change(d, action))
 }
 
 // WM_COMMAND is posted back to the outer event loop. No mutable view borrow
@@ -371,7 +357,7 @@ fn create() -> Result<HWND> {
         let title = wide(concat!(
             "DAPLink Switch ",
             env!("CARGO_PKG_VERSION"),
-            "  ·  无线地址切换"
+            "  ·  无线配置切换"
         ));
         let hwnd = CreateWindowExW(
             0,
@@ -419,16 +405,10 @@ fn create() -> Result<HWND> {
     }
 }
 
-pub fn run(
-    home: PathBuf,
-    host: &(dyn Host + Sync),
-    serial: Option<String>,
-    demo: bool,
-) -> Result<u8> {
+pub fn run(home: PathBuf, host: &(dyn Host + Sync), filter: Filter, demo: bool) -> Result<u8> {
     VIEW.with_borrow_mut(|v| {
         v.demo = demo;
-        v.pinned = serial.is_some();
-        v.selected = serial;
+        v.filter = filter;
         v.busy = true;
     });
     let hwnd = create()?;

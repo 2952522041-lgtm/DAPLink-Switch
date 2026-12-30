@@ -1,6 +1,6 @@
 //! Explicit Linux volume management. Discovery and status never invoke sudo.
 use super::{block, device_number, mounts, Block, Mount, MOUNTINFO, SYS_BLOCK};
-use crate::{config, engine::Outcome, files::Port};
+use crate::{config, engine::Outcome, files::Port, usb::Filter};
 use anyhow::{bail, ensure, Context, Result};
 use std::{
     fs,
@@ -31,7 +31,12 @@ fn candidates(sys: &Path) -> Result<Vec<Block>> {
         .filter_map(|b| b.path.parent().map(Path::to_owned))
         .collect();
     disks.retain(|b| !parents.contains(&b.path));
-    disks.sort_by(|a, b| a.serial.cmp(&b.serial));
+    disks.sort_by(|a, b| {
+        a.usb
+            .serial
+            .cmp(&b.usb.serial)
+            .then(a.usb.bus_id.cmp(&b.usb.bus_id))
+    });
     Ok(disks)
 }
 
@@ -39,47 +44,35 @@ pub(super) fn hint(sys: &Path, ports: &[Port]) -> String {
     let Ok(disks) = candidates(sys) else {
         return "无法枚举配置盘，请检查 Linux 的 USB 存储支持。".into();
     };
-    let mut missing: Vec<_> = disks
+    let missing: Vec<_> = disks
         .iter()
         .filter(|d| !ports.iter().any(|p| p.dev == Some(d.dev)))
-        .map(|d| d.serial.as_str())
+        .map(|d| d.usb.to_string())
         .collect();
-    missing.dedup();
     match missing.as_slice() {
         [] if ports.is_empty() => NO_DISK.into(),
         [] => String::new(),
-        [sn] if disks.iter().filter(|d| d.serial == *sn).count() > 1 => {
-            format!("{sn} 对应多个设备或分区。请核对后手动挂载。")
-        }
-        [sn] if disks.len() == 1 => format!("请运行 dap mount。未挂载 {sn}"),
+        [one] if disks.len() == 1 => format!("请运行 dap mount。未挂载 {one}"),
         _ => format!(
-            "请用 dap mount --serial 指定主机。未挂载 {}",
+            "请用 dap mount --busid 或 --serial 指定主机。未挂载 {}",
             missing.join("、")
         ),
     }
 }
 
-fn select(disks: &[Block], serial: Option<&str>) -> Result<Block> {
-    let mut choices = disks
-        .iter()
-        .filter(|b| serial.is_none_or(|sn| b.serial == sn));
+fn select(disks: &[Block], filter: &Filter) -> Result<Block> {
+    let mut choices = disks.iter().filter(|b| filter.matches(&b.usb));
     let first = choices.next().context(NO_DISK)?;
-    if let Some(next) = choices.next() {
-        if first.serial == next.serial {
-            bail!(
-                "序列号 {} 对应多个设备或分区，请核对后手动挂载。",
-                first.serial
-            );
-        }
-        bail!(
-            "发现多支探针，请用 --serial 指定序列号。可选 {}",
-            disks
-                .iter()
-                .map(|b| b.serial.as_str())
-                .collect::<Vec<_>>()
-                .join("、")
-        );
-    }
+    ensure!(
+        choices.next().is_none(),
+        "匹配多支探针或多个分区，请用 --busid 等条件唯一指定设备。可选 {}",
+        disks
+            .iter()
+            .map(|b| b.usb.to_string())
+            .collect::<Vec<_>>()
+            .join("、")
+    );
+    first.usb.key()?;
     Ok(first.clone())
 }
 
@@ -114,7 +107,9 @@ impl Volumes<'_> {
             .port(self.sys)
             .context("无法核对挂载盘的 USB 身份。")?;
         ensure!(
-            p.serial == disk.serial && Path::new(&p.identity) == disk.path,
+            p.usb == disk.usb
+                && p.connection == disk.connection
+                && Path::new(&p.identity) == disk.path,
             "挂载盘的 USB 身份已变化。"
         );
         p.verify_marker()?;
@@ -127,13 +122,14 @@ impl Volumes<'_> {
     fn change(
         &self,
         action: Action,
-        serial: Option<&str>,
+        filter: &Filter,
         uid: u32,
         mut run: impl FnMut(Action, &Block, &Path) -> Result<()>,
     ) -> Result<Outcome> {
-        let disk = select(&candidates(self.sys)?, serial)?;
-        let sn = &disk.serial;
-        let root = self.run.join(format!("daplink-switch-{uid}-{sn}"));
+        let disk = select(&candidates(self.sys)?, filter)?;
+        let sn = &disk.usb;
+        let key = disk.usb.key()?;
+        let root = self.run.join(format!("daplink-switch-{uid}-{key}"));
         let current = self.lookup(&disk, &root)?;
         if let Some(m) = current {
             if action == Action::Mount {
@@ -245,7 +241,7 @@ fn command(
     cmd
 }
 
-pub fn change(action: Action, serial: Option<&str>, json: bool) -> Result<Outcome> {
+pub fn change(action: Action, filter: &Filter, json: bool) -> Result<Outcome> {
     let volumes = Volumes {
         sys: Path::new(SYS_BLOCK),
         table: Path::new(MOUNTINFO),
@@ -257,7 +253,7 @@ pub fn change(action: Action, serial: Option<&str>, json: bool) -> Result<Outcom
         && io::stdin().is_terminal()
         && io::stdout().is_terminal()
         && io::stderr().is_terminal();
-    volumes.change(action, serial, uid, |op, disk, root| {
+    volumes.change(action, filter, uid, |op, disk, root| {
         ensure!(
             block(volumes.sys, disk.dev).as_ref() == Some(disk),
             "设备已变化，请重新检测。"

@@ -50,7 +50,7 @@ jobs:
           rustup target add "$TARGET"
           cargo test --locked --target "$TARGET"
           cargo build --release --locked --target "$TARGET"
-          "target/$TARGET/release/dap" --demo 2 --json
+          "target/$TARGET/release/dap" --demo set central --json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}
@@ -74,7 +74,7 @@ jobs:
           lipo dap -verify_arch arm64 x86_64
           codesign --force --sign - dap
           codesign --verify --strict --all-architectures dap
-          ./dap --demo 2 --json
+          ./dap --demo set central --json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-universal

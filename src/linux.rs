@@ -1,9 +1,9 @@
 //! Only accept actual FAT block devices. Walk from major:minor to the nearest USB parent.
-use crate::{config, engine::Host, files::Port};
+use crate::{engine::Host, files::Port, usb::Usb};
 use anyhow::{Context, Result};
 use std::{
     fs,
-    os::unix::ffi::OsStringExt,
+    os::unix::{ffi::OsStringExt, fs::MetadataExt},
     path::{Path, PathBuf},
 };
 
@@ -49,12 +49,35 @@ fn decode(bytes: &[u8]) -> Option<PathBuf> {
 struct Block {
     dev: u64,
     path: PathBuf,
-    serial: String,
+    usb: Usb,
+    connection: Option<String>,
 }
 
 fn device_number(key: &str) -> Option<u64> {
     let (major, minor) = key.split_once(':')?;
     Some(libc::makedev(major.parse().ok()?, minor.parse().ok()?) as u64)
+}
+
+// A bus address can be reused. Include the lifetime of the USB device node,
+// not the mount ID, so remounting a still-connected probe preserves undo.
+fn connection(usb: &Path) -> Option<String> {
+    let number = |key: &str| {
+        fs::read_to_string(usb.join(key))
+            .ok()?
+            .trim()
+            .parse::<u16>()
+            .ok()
+    };
+    let (bus, dev) = (number("busnum")?, number("devnum")?);
+    let node = fs::metadata(format!("/dev/bus/usb/{bus:03}/{dev:03}")).ok()?;
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    Some(format!(
+        "{}-{bus}-{dev}-{}-{}-{}",
+        boot.trim(),
+        node.ino(),
+        node.ctime(),
+        node.ctime_nsec()
+    ))
 }
 
 fn block(sys: &Path, dev: u64) -> Option<Block> {
@@ -66,11 +89,19 @@ fn block(sys: &Path, dev: u64) -> Option<Block> {
             .ok()
             .map(|s| s.trim().to_ascii_lowercase())
     };
-    if field("idVendor")? != "faed" || !matches!(field("idProduct")?.as_str(), "4873" | "4874") {
-        return None;
-    }
-    let serial = field("serial")?.to_ascii_uppercase();
-    config::serial_ok(&serial).then_some(Block { dev, path, serial })
+    let identity = Usb::probe(
+        &field("idVendor")?,
+        &field("idProduct")?,
+        &field("serial")?,
+        usb.file_name()?.to_str()?,
+    )?;
+    let connection = connection(usb);
+    Some(Block {
+        dev,
+        path,
+        usb: identity,
+        connection,
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -106,7 +137,8 @@ impl Mount {
         let disk = block(sys, self.dev)?;
         Some(Port {
             root: self.root.clone(),
-            serial: disk.serial,
+            usb: disk.usb,
+            connection: disk.connection,
             identity: disk.path.to_string_lossy().into_owned(),
             arrival: self.id,
             dev: Some(self.dev),
@@ -136,7 +168,7 @@ mod tests {
     fn mount_identity_and_volume_device_guard() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let sys = tmp.path().join("sys");
-        let usb = tmp.path().join("usb");
+        let usb = tmp.path().join("1-5.3");
         let block = usb.join("host/block/sdb/sdb1");
         fs::create_dir_all(&block)?;
         fs::create_dir(&sys)?;
@@ -151,7 +183,7 @@ mod tests {
         let m = format!("52 2 {num} / {mount} rw,nosuid,nodev shared:3 - vfat /dev/sdb1 rw\n");
         let ps = scan(m.as_bytes(), &sys)?;
         assert_eq!(ps.len(), 1);
-        assert_eq!(ps[0].serial, "0000DEAF");
+        assert_eq!(ps[0].usb.serial, "0000DEAF");
         assert_eq!(ps[0].root, demo.0);
         let mut p = ps[0].clone();
         p.verify_marker()?;
@@ -176,8 +208,11 @@ mod tests {
             host: &h,
         };
         let state = e.state()?;
-        e.switch(&state.devices[0], "1af12ab7", false)?;
-        assert_eq!(e.state()?.devices[0].id, "1af12ab7");
+        e.switch(
+            &state.devices[0],
+            crate::engine::Action::Set(state.profiles[2].clone()),
+        )?;
+        assert_eq!(e.state()?.devices[0].address, "1af12ab7");
         fs::write(usb.join("idVendor"), "abcd")?;
         assert!(scan(m.as_bytes(), &sys)?.is_empty());
         Ok(())

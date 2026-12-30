@@ -4,30 +4,47 @@ use anyhow::{bail, ensure, Context, Result};
 #[derive(Debug, Default, PartialEq)]
 pub struct Config {
     pub mode: String,
-    pub id: String,
+    pub address: String,
     pub rate: String,
-    pub offset: usize,
+    offset: usize,
+    rate_range: Option<std::ops::Range<usize>>,
+}
+
+pub fn known_rate(s: &str) -> bool {
+    matches!(s, "2M" | "1M" | "500K" | "125K")
+}
+
+impl Config {
+    // Offsets refer to the original bytes, including non-UTF-8 comments.
+    pub fn patched(&self, raw: &[u8], target: &str, rate: Option<&str>) -> Result<Vec<u8>> {
+        let target = address(target)?;
+        let mut out = raw.to_vec();
+        if target != self.address {
+            out[self.offset..self.offset + 8].copy_from_slice(target.as_bytes());
+        }
+        if let Some(rate) = rate {
+            ensure!(
+                known_rate(rate) && known_rate(&self.rate),
+                "设备速率缺失或未知，只能使用 rate 为 keep 的 profile。"
+            );
+            let range = self.rate_range.clone().context("缺少速率字段。")?;
+            out.splice(range, rate.bytes());
+        }
+        ensure!(out.len() <= 4096, "修改后的配置超过 4096 字节。");
+        Ok(out)
+    }
 }
 
 pub fn address(s: &str) -> Result<String> {
     ensure!(
         s.len() == 8 && s.bytes().all(|x| x.is_ascii_hexdigit()),
-        "ID 必须是 8 位十六进制数。"
+        "地址必须是 8 位十六进制数。"
     );
     Ok(s.to_ascii_lowercase())
 }
 
 pub fn serial_ok(s: &str) -> bool {
     (8..=32).contains(&s.len()) && s.bytes().all(|x| x.is_ascii_hexdigit())
-}
-
-#[cfg(any(windows, test))]
-pub fn usb_parent_serial(id: &str) -> Option<String> {
-    let upper = id.to_ascii_uppercase();
-    let serial = upper
-        .strip_prefix(r"USB\VID_FAED&PID_4874\")
-        .or_else(|| upper.strip_prefix(r"USB\VID_FAED&PID_4873\"))?;
-    serial_ok(serial).then(|| serial.to_owned())
 }
 
 pub fn marker(data: &[u8]) -> bool {
@@ -47,6 +64,7 @@ pub fn parse(raw: &[u8]) -> Result<Config> {
     let mut c = Config::default();
     let mut section: &[u8] = b"";
     let mut base_seen = false;
+    let mut advance_seen = false;
     let text = raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw);
     for line in text.split(|b| matches!(*b, b'\n' | b'\r')) {
         let item = line
@@ -70,18 +88,32 @@ pub fn parse(raw: &[u8]) -> Result<Config> {
             if section.eq_ignore_ascii_case(b"base") {
                 ensure!(!base_seen, "配置中有重复的 [base]。");
                 base_seen = true;
+            } else if section.eq_ignore_ascii_case(b"advance") {
+                ensure!(!advance_seen, "配置中有重复的 [advance]。");
+                advance_seen = true;
             }
             continue;
         }
         let mut parts = item.splitn(2, |b| *b == b'=');
         let key = parts.next().unwrap().trim_ascii();
-        let val = parts.next().unwrap_or_default().trim_ascii();
-        if section.eq_ignore_ascii_case(b"advance")
-            && key.eq_ignore_ascii_case(b"rate")
-            && (1..=12).contains(&val.len())
-            && val.iter().all(u8::is_ascii_alphanumeric)
-        {
-            c.rate = String::from_utf8_lossy(val).into_owned();
+        let value = parts.next();
+        let val = value.unwrap_or_default().trim_ascii();
+        if section.eq_ignore_ascii_case(b"advance") {
+            if key.eq_ignore_ascii_case(b"rate") {
+                ensure!(c.rate_range.is_none(), "rate 重复。");
+                ensure!(value.is_some(), "rate 格式异常。");
+                let start = val.as_ptr() as usize - raw.as_ptr() as usize;
+                c.rate_range = Some(start..start + val.len());
+                if val.len() <= 12 && val.iter().all(u8::is_ascii_alphanumeric) {
+                    c.rate = String::from_utf8_lossy(val).into_owned();
+                }
+            } else if key.len() > 4
+                && key[..4].eq_ignore_ascii_case(b"rate")
+                && !key[4].is_ascii_alphanumeric()
+                && key[4] != b'_'
+            {
+                bail!("rate 格式异常。");
+            }
         }
         if !section.eq_ignore_ascii_case(b"base") {
             continue;
@@ -90,8 +122,8 @@ pub fn parse(raw: &[u8]) -> Result<Config> {
             ensure!(c.mode.is_empty() && !val.is_empty(), "mode 缺失或重复。");
             c.mode = std::str::from_utf8(val)?.to_ascii_lowercase();
         } else if key.eq_ignore_ascii_case(b"addr") {
-            ensure!(c.id.is_empty(), "addr 重复。");
-            c.id = address(std::str::from_utf8(val)?)?;
+            ensure!(c.address.is_empty(), "addr 重复。");
+            c.address = address(std::str::from_utf8(val)?)?;
             // val is a nonempty subslice of raw, including for CR-only and BOM files.
             c.offset = val.as_ptr() as usize - raw.as_ptr() as usize;
         } else if key.len() > 4
@@ -103,7 +135,7 @@ pub fn parse(raw: &[u8]) -> Result<Config> {
         }
     }
     ensure!(
-        !c.id.is_empty() && matches!(c.mode.as_str(), "master" | "slave" | "usb"),
+        !c.address.is_empty() && matches!(c.mode.as_str(), "master" | "slave" | "usb"),
         "请核对 [base] 下的 mode 和 addr。"
     );
     Ok(c)
@@ -123,11 +155,16 @@ mod tests {
             r"USB\VID_FAED&PID_4874\AABBCCDD EXTRA",
             r"USB\ROOT_HUB30\AABBCCDD",
         ] {
-            assert!(usb_parent_serial(id).is_none());
+            assert!(crate::usb::Usb::windows(id, "").is_none());
         }
         for pid in ["4873", "4874"] {
             let id = format!(r"usb\vid_faed&pid_{pid}\aabbccdd");
-            assert_eq!(usb_parent_serial(&id).as_deref(), Some("AABBCCDD"));
+            assert_eq!(
+                crate::usb::Usb::windows(&id, "")
+                    .map(|u| u.serial)
+                    .as_deref(),
+                Some("AABBCCDD")
+            );
         }
     }
 
@@ -140,6 +177,31 @@ mod tests {
         data[c.offset..c.offset + 8].copy_from_slice(b"01234567");
         assert_eq!(data,b"\xef\xbb\xbf# \xff 11223344\r\n[ Base ] ; x\n  mode = MASTER\r ADDR = 01234567  # abc\r[advance]\r\naddr=ffffffff\nrate=2M\nesp_down=enable");
     }
+    #[test]
+    fn patch_different_lengths_without_touching_other_bytes() -> Result<()> {
+        let original = b"\xef\xbb\xbf[advance]\r\nRate = 2M   ; \xff\r\nesp_down=enable\r\n[base]\naddr=ABCD1234\nmode=master\n";
+        let long = parse(original)?.patched(original, "abcd1234", Some("125K"))?;
+        assert_eq!(long,b"\xef\xbb\xbf[advance]\r\nRate = 125K   ; \xff\r\nesp_down=enable\r\n[base]\naddr=ABCD1234\nmode=master\n");
+        assert_eq!(
+            parse(&long)?.patched(&long, "abcd1234", Some("2M"))?,
+            original
+        );
+        let base = "[base]\naddr=abcdef00\nmode=master\n[advance]\n";
+        for suffix in ["", "rate=", "rate=weird", "rate=2 m"] {
+            let raw = format!("{base}{suffix}");
+            let cfg = parse(raw.as_bytes())?;
+            assert!(cfg.patched(raw.as_bytes(), "12345678", Some("2M")).is_err());
+            assert_eq!(
+                cfg.patched(raw.as_bytes(), "12345678", None)?,
+                raw.replace("abcdef00", "12345678").as_bytes()
+            );
+        }
+        for suffix in ["rate=2M\nRATE=1M", "rate=\nrate=1M", "[advance]", "rate:2M"] {
+            assert!(parse(format!("{base}{suffix}").as_bytes()).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn ambiguous_config_is_rejected() {
         let ok = "[base]\nmode=master\naddr=0000FFFF\n";
@@ -167,7 +229,7 @@ mod tests {
         }
         assert!(parse(&vec![b'a'; 4097]).is_err());
         assert!(parse(b"[base]\naddr=12345678\nmode=slave\n").is_ok());
-        assert_eq!(parse(ok.as_bytes()).unwrap().id, "0000ffff");
+        assert_eq!(parse(ok.as_bytes()).unwrap().address, "0000ffff");
     }
     #[test]
     fn validate_identity() {

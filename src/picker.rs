@@ -47,7 +47,12 @@ pub fn choose(title: &str, items: &[String]) -> Result<Option<usize>> {
         AppendMenuW(view.1, MF_SEPARATOR, 0, null());
         for (i, item) in items.iter().enumerate() {
             ensure!(
-                AppendMenuW(view.1, MF_STRING, i + 1, wide(item).as_ptr()) != 0,
+                AppendMenuW(
+                    view.1,
+                    MF_STRING,
+                    i + 1,
+                    wide(&item.replace('&', "&&")).as_ptr()
+                ) != 0,
                 "无法添加菜单项。"
             );
         }
@@ -87,7 +92,7 @@ pub fn choose(title: &str, items: &[String]) -> Result<Option<usize>> {
         .args([
             "--list",
             "--title=DAPLink",
-            "--width=480",
+            "--width=760",
             "--height=360",
             "--column=目标",
             "--text",

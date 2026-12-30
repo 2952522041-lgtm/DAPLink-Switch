@@ -1,15 +1,50 @@
-use crate::{config::address, files};
+use crate::{config, files};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "PascalCase")]
+const TEMPLATE: &str = r#"# 自定义 profile。每项使用一段 [[profiles]]，复制下方示例并取消注释。
+# 内置 trident、central、tele 只读，均为 2M。
+# rate 可用 2M、1M、500K、125K 或 keep（保留设备当前速率）。
+# 修改后重新运行 dap status，或在界面中刷新。
+
+# [[profiles]]
+# id = "bench"
+# name = "调试台"
+# description = "实验室备用板"
+# address = "0123abcd"
+# rate = "keep"
+"#;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all(serialize = "PascalCase"), deny_unknown_fields)]
 pub struct Profile {
-    pub name: String,
     pub id: String,
+    pub name: String,
     #[serde(default)]
+    pub description: String,
+    pub address: String,
+    pub rate: String,
+    #[serde(skip_deserializing)]
     pub built_in: bool,
+}
+
+impl Profile {
+    pub fn fixed_rate(&self) -> Option<&str> {
+        (self.rate != "keep").then_some(&self.rate)
+    }
+    pub fn label(&self) -> String {
+        let rate = self.fixed_rate().unwrap_or("保持原速率");
+        let description = if self.description.is_empty() {
+            String::new()
+        } else {
+            format!("  ·  {}", self.description)
+        };
+        format!(
+            "{}  [{}]  {}  {rate}{description}",
+            self.name, self.id, self.address
+        )
+    }
 }
 
 pub fn defaults() -> Vec<Profile> {
@@ -19,158 +54,159 @@ pub fn defaults() -> Vec<Profile> {
         ("Tele", "1af12ab7"),
     ]
     .into_iter()
-    .map(|(n, id)| Profile {
-        name: n.into(),
-        id: id.into(),
+    .map(|(name, address)| Profile {
+        id: name.to_ascii_lowercase(),
+        name: name.into(),
+        description: String::new(),
+        address: address.into(),
+        rate: "2M".into(),
         built_in: true,
     })
     .collect()
 }
 
-fn append(all: &mut Vec<Profile>, name: &str, id: &str, existing: bool) -> Result<()> {
-    let name = name.trim();
-    let id = address(id)?;
-    ensure!(
-        (1..=20).contains(&name.chars().count())
-            && name.chars().all(|c| c.is_alphanumeric()
-                || " ._-".contains(c)
-                || (existing
-                    && cfg!(target_os = "macos")
-                    && !c.is_control()
-                    && !matches!(c, '$' | '\u{2028}' | '\u{2029}'))),
-        "名称限 1–20 个字，可用中文、字母、数字、空格、点、下划线和短横线。"
-    );
-    ensure!(all.len() < 100, "最多保存 100 个地址。");
-    let key = name.to_lowercase();
-    ensure!(
-        !all.iter()
-            .any(|p| p.name.to_lowercase() == key || p.id == id),
-        "名称或地址已存在。"
-    );
-    if !existing {
-        ensure!(
-            !name.bytes().all(|b| b.is_ascii_digit())
-                && address(name).is_err()
-                && !matches!(
-                    key.as_str(),
-                    "." | ".."
-                        | "-"
-                        | "u"
-                        | "q"
-                        | "quit"
-                        | "set"
-                        | "gui"
-                        | "add"
-                        | "list"
-                        | "menu"
-                        | "tui"
-                        | "status"
-                        | "remove"
-                        | "undo"
-                        | "mount"
-                        | "unmount"
-                        | "help"
-                        | "install"
-                        | "uninstall"
-                        | "version"
-                )
-                && !name.starts_with('-'),
-            "请用容易区分的名称，避免命令、序号或 8 位 ID。"
-        );
+pub fn init(home: &Path) -> Result<(PathBuf, bool)> {
+    let path = home.join("config.toml");
+    let create = !path.try_exists()?;
+    if create {
+        files::save(&path, TEMPLATE.as_bytes())?;
     }
-    all.push(Profile {
-        name: name.into(),
-        id,
-        built_in: false,
-    });
-    Ok(())
+    Ok((path, create))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    #[serde(default)]
+    profiles: Vec<toml::Table>,
 }
 
 pub fn load(home: &Path) -> Result<Vec<Profile>> {
-    let path = home.join("favorites.json");
+    let path = home.join("config.toml");
+    if !path.try_exists()? {
+        return Ok(defaults());
+    }
+    let raw = files::read(&path, None, 65536)?;
+    parse(&raw).with_context(|| format!("请检查 {}", path.display()))
+}
+
+fn parse(raw: &[u8]) -> Result<Vec<Profile>> {
+    let settings: Settings = toml::from_slice(raw)?;
     let mut all = defaults();
-    if path.try_exists()? {
-        let raw = files::read(&path, None, 65536)?;
-        let entries: Vec<Profile> =
-            serde_json::from_slice(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw))
-                .with_context(|| format!("无法解析 {}", path.display()))?;
-        for p in entries {
-            append(&mut all, &p.name, &p.id, true)?;
-        }
+    ensure!(
+        all.len() + settings.profiles.len() <= 100,
+        "含内置项最多保存 100 个 profile。"
+    );
+    for (i, table) in settings.profiles.into_iter().enumerate() {
+        let mut p: Profile = table
+            .try_into()
+            .with_context(|| format!("第 {} 个自定义 profile 格式有误", i + 1))?;
+        p.id.make_ascii_lowercase();
+        ensure!(
+            (1..=32).contains(&p.id.len())
+                && p.id.as_bytes()[0].is_ascii_alphabetic()
+                && p.id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')),
+            "第 {} 个 profile 的 ID 需用英文字母开头，限 1–32 位字母、数字、短横线和下划线。",
+            i + 1
+        );
+        ensure!(
+            !p.name.trim().is_empty()
+                && p.name.chars().count() <= 40
+                && p.description.chars().count() <= 200
+                && [&p.name, &p.description]
+                    .iter()
+                    .all(|s| crate::cli::clean(s) == **s),
+            "{} 的名称限 1–40 字，说明限 200 字，均须为单行可显示文本。",
+            p.id
+        );
+        p.address =
+            config::address(&p.address).with_context(|| format!("{} 的 address 无效", p.id))?;
+        ensure!(
+            p.rate == "keep" || config::known_rate(&p.rate),
+            "{} 的 rate 仅支持 2M、1M、500K、125K 或 keep。",
+            p.id
+        );
+        ensure!(
+            !all.iter().any(|old| old.id == p.id),
+            "profile ID {} 重复。",
+            p.id
+        );
+        ensure!(
+            !all.iter()
+                .any(|old| old.address == p.address && old.rate == p.rate),
+            "地址 {} 和速率 {} 的组合重复。",
+            p.address,
+            p.rate
+        );
+        all.push(p);
     }
     Ok(all)
 }
 
-pub fn choose<'a>(all: &'a [Profile], name: &str) -> Result<&'a Profile> {
-    let key = name.to_lowercase();
-    if !name.starts_with('0') && name.len() <= 3 && name.bytes().all(|b| b.is_ascii_digit()) {
-        if let Some(p) = name
-            .parse::<usize>()
-            .ok()
-            .and_then(|n| n.checked_sub(1))
-            .and_then(|i| all.get(i))
-        {
-            return Ok(p);
-        }
-    }
-    let mut matches = all
+pub fn choose<'a>(profiles: &'a [Profile], id: &str) -> Result<&'a Profile> {
+    profiles
         .iter()
-        .filter(|x| x.id == key || x.name.to_lowercase() == key);
-    let p = matches
-        .next()
-        .context("目标未保存，请用 dap list 查看或用 dap add 添加。")?;
-    ensure!(matches.next().is_none(), "名称与地址冲突，请使用序号。");
-    Ok(p)
+        .find(|p| p.id.eq_ignore_ascii_case(id))
+        .context("找不到指定的 profile ID，请用 dap list 查看。")
 }
 
-pub fn edit(home: &Path, name: &str, add: Option<&str>) -> Result<()> {
-    let mut all = load(home).context("自定义列表异常，已保留原文件。")?;
-    if let Some(id) = add {
-        append(&mut all, name, id, false)?;
-    } else {
-        let p = choose(&all, name)?;
-        ensure!(!p.built_in, "只能删除自定义地址。");
-        let id = p.id.clone();
-        all.retain(|p| p.id != id);
-    }
-    all.retain(|p| !p.built_in);
-    files::save(
-        &home.join("favorites.json"),
-        &serde_json::to_vec_pretty(&all)?,
-        true,
-    )
+pub fn current<'a>(profiles: &'a [Profile], address: &str, rate: &str) -> Option<&'a Profile> {
+    let mut same = profiles.iter().filter(|p| p.address == address);
+    same.clone()
+        .find(|p| p.fixed_rate() == Some(rate))
+        .or_else(|| same.find(|p| p.fixed_rate().is_none()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    const ENTRY: &str = r#"[[profiles]]
+id="bench"
+name="调试台"
+address="1AF12AB4"
+rate="keep"
+"#;
     #[test]
-    fn legacy_and_new_profiles() {
-        let home = tempfile::tempdir().unwrap();
-        let p = home.path();
-        std::fs::write(
-            p.join("favorites.json"),
-            "\u{feff}[{\"Name\":\"旧 地址\",\"Id\":\"123456AB\",\"BuiltIn\":true}]",
-        )
-        .unwrap();
-        edit(p, "云台", Some("1111AAAA")).unwrap();
-        let entries = load(p).unwrap();
-        assert!(!choose(&entries, "123456ab").unwrap().built_in);
-        assert_eq!(choose(&entries, "5").unwrap().id, "1111aaaa");
-        assert_eq!(choose(&entries, "cENTRAL").unwrap().id, "375f0497");
-        assert!(edit(p, "2", None).is_err());
-        assert!(edit(p, "备份", Some("1111AAAA")).is_err());
-        assert!(edit(p, "tele", Some("2222bbbb")).is_err());
-        assert!(edit(p, "undo", Some("2222bbbb")).is_err());
-        edit(p, "云台", None).unwrap();
-        assert_eq!(load(p).unwrap().len(), 4);
+    fn exact_matches_override_keep_and_only_ids_select() {
+        let raw = format!(
+            "{}{}",
+            ENTRY,
+            ENTRY.replace("bench", "slow").replace("keep", "500K")
+        );
+        let all = parse(raw.as_bytes()).unwrap();
+        for (rate, id) in [
+            ("2M", "trident"),
+            ("500K", "slow"),
+            ("unknown", "bench"),
+            ("", "bench"),
+        ] {
+            assert_eq!(current(&all, "1af12ab4", rate).unwrap().id, id);
+        }
+        assert!(current(&all, "00000000", "2M").is_none());
+        for arg in ["1", "调试台", "1af12ab4"] {
+            assert!(choose(&all, arg).is_err());
+        }
+        assert_eq!(choose(&all, "Bench").unwrap().description, "");
+        assert_eq!(parse(TEMPLATE.as_bytes()).unwrap(), defaults());
     }
     #[test]
-    fn do_not_overwrite_corrupt_favorites() {
-        let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("favorites.json");
-        std::fs::write(&path, "bad").unwrap();
-        assert!(edit(home.path(), "abc", Some("01020304")).is_err());
-        assert_eq!(std::fs::read(path).unwrap(), b"bad");
+    fn invalid_profile_stops_loading_the_whole_list() {
+        for bad in [
+            ENTRY.replace("bench", "CENTRAL"),
+            ENTRY.replace("keep", "2M"),
+            ENTRY.replace("keep", "3M"),
+            ENTRY.replace("bench", "../test"),
+            ENTRY.replace("1AF12AB4", "123"),
+            ENTRY.replace("name", "typo"),
+            format!("{ENTRY}built_in = true"),
+            format!("{ENTRY}description = \"a\\nb\""),
+            format!("{ENTRY}{ENTRY}"),
+            "profile = []".into(),
+            "profiles = [[1]]".into(),
+        ] {
+            assert!(parse(bad.as_bytes()).is_err(), "{bad}");
+        }
     }
 }

@@ -1,11 +1,15 @@
-//! Only local edits and argument validation run outside demo mode.
+//! Only local configuration and argument validation run outside demo mode.
 use serde_json::Value;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
 fn cli(args: &[&str], code: i32) -> Value {
+    demo("--demo", args, code)
+}
+
+fn demo(mode: &str, args: &[&str], code: i32) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_dap"))
-        .args(["--demo", "--json"])
+        .args([mode, "--json"])
         .args(args)
         .output()
         .unwrap();
@@ -38,100 +42,139 @@ fn version_includes_package_version_and_os() {
 }
 
 #[test]
-fn local_edits_use_the_current_user_home_even_in_wsl() {
+fn config_prints_the_path_creates_a_template_and_never_overwrites() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("测试 用户");
-    let data = home.join(".daplink-switch");
-    let previous = if cfg!(windows) {
-        tmp.path().join("AppData/DAPLinkSwitch")
-    } else if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/DAPLinkSwitch")
-    } else {
-        home.join(".local/state/daplink-switch")
-    };
-    std::fs::create_dir_all(&previous).unwrap();
-    let old = previous.join("favorites.json");
-    std::fs::write(&old, "untouched").unwrap();
+    let path = home.join(".daplink-switch/config.toml");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_dap"));
     cmd.env(if cfg!(windows) { "USERPROFILE" } else { "HOME" }, &home)
-        .env("LOCALAPPDATA", tmp.path().join("AppData"))
         .env("WSL_INTEROP", "/run/WSL/test")
-        .env("WSL_DISTRO_NAME", "Test")
-        .env("DAP_WINDOWS_EXE", tmp.path().join("missing.exe"))
-        .args(["--json", "add", "备用", "0123abcd"]);
+        .arg("config");
     let out = cmd.output().unwrap();
     assert!(out.status.success(), "{out:?}");
     assert_eq!(
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["Ok"],
-        true
+        String::from_utf8(out.stdout).unwrap().trim(),
+        path.to_str().unwrap()
     );
-    let profiles: Value =
-        serde_json::from_slice(&std::fs::read(data.join("favorites.json")).unwrap()).unwrap();
-    assert_eq!(profiles[0]["Name"], "备用");
-    assert_eq!(profiles[0]["Id"], "0123abcd");
-    assert_eq!(std::fs::read_to_string(old).unwrap(), "untouched");
-    assert!(!data.join("backups").exists());
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("# [[profiles]]"));
+    std::fs::write(&path, "invalid TOML").unwrap();
+    let out = cmd.arg("--json").output().unwrap();
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["Path"], path.to_str().unwrap());
+    assert_eq!(reply["Changed"], false);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "invalid TOML");
 }
 
 #[test]
-fn removed_native_options_are_rejected() {
-    for flag in ["--native", "-n"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_dap"))
-            .args(["--json", flag, "add", "备用", "0123abcd"])
-            .env("HOME", "relative")
-            .env("USERPROFILE", "relative")
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(2));
-        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert!(reply["Message"].as_str().unwrap().contains("未知选项"));
-    }
-}
-
-#[test]
-fn numeric_named_and_direct_id() {
-    for (arg, id) in [
-        ("1", "1af12ab4"),
+fn set_uses_profile_id_only() {
+    for (id, address) in [
+        ("trident", "1af12ab4"),
         ("central", "375f0497"),
-        ("3", "1af12ab7"),
-        ("375F0497", "375f0497"),
-        ("Tele", "1af12ab7"),
+        ("tele", "1af12ab7"),
     ] {
-        let out = cli(&[arg], 0);
+        let out = cli(&["set", id], 0);
         let d = &out["State"]["Devices"][0];
-        assert_eq!(d["Id"], id);
-        assert_eq!(out["Changed"], arg != "1");
-        if arg != "1" {
-            assert_eq!(d["UndoId"], "1af12ab4");
+        assert_eq!(d["Address"], address);
+        assert_eq!(d["ProfileId"], id);
+        assert_eq!(d["Rate"], "2M");
+        assert!(d.get("Id").is_none() && d.get("UndoId").is_none());
+        assert_eq!(out["Changed"], id != "trident");
+        if id != "trident" {
+            assert_eq!(d["UndoAddress"], "1af12ab4");
+            assert_eq!(d["UndoRate"], "2M");
         }
     }
+    let state = cli(&["status"], 0);
+    assert_eq!(
+        state["State"]["Profiles"][0],
+        serde_json::json!({
+            "Id":"trident","Name":"Trident","Description":"","Address":"1af12ab4","Rate":"2M","BuiltIn":true
+        })
+    );
 }
 
 #[test]
-fn reject_invalid_inputs_and_stale_serial() {
+fn same_serial_select_by_bus_and_change_rate_only() {
+    let run = |args: &[&str], code| demo("--demo-multi", args, code);
+    let state = run(&["status"], 0);
+    let devices = state["State"]["Devices"].as_array().unwrap();
+    assert_eq!(devices.len(), 2);
+    assert_eq!(devices[0]["Serial"], devices[1]["Serial"]);
+    assert_eq!(devices[0]["BusId"], "1-1");
+    assert_eq!(devices[1]["BusId"], "1-2");
+    assert!(devices[1]["ProfileId"].is_null());
+    for args in [
+        &["set", "central"][..],
+        &["status", "--pid", "4873"],
+        &["set", "tele", "--serial", "0000DEAD"],
+        &["undo", "--vid", "FAED"],
+        &["status", "--busid", "1-2", "--pid", "4874"],
+        &["set", "tele", "--busid", "1-9"],
+    ] {
+        assert_eq!(run(args, 2)["Ok"], false);
+    }
+    let result = run(
+        &[
+            "set",
+            "trident",
+            "--vid",
+            "faed",
+            "--pid",
+            "4873",
+            "--busid",
+            "1-2",
+            "--serial",
+            "0000dead",
+            "--expect",
+            "1AF12AB4",
+            "--expect-rate",
+            "500K",
+        ],
+        0,
+    );
+    assert_eq!(result["Changed"], true);
+    let device = &result["State"]["Devices"][0];
+    assert_eq!(device["ProfileId"], "trident");
+    assert_eq!(device["UndoAddress"], device["Address"]);
+    assert_eq!(device["UndoRate"], "500K");
+    assert_eq!(device["Rate"], "2M");
+}
+
+#[test]
+fn reject_invalid_inputs_and_stale_values() {
     for input in [
         &["undo"][..],
         &["status", "--serial", "abcdef99"],
         &["--serial", "--demo"],
+        &["central"],
+        &["2"],
+        &["set", "2"],
+        &["set", "375f0497"],
         &["set", "bbbbbbbb"],
-        &["add", "a", "xy"],
-        &["add", "two", "375f0497"],
+        &["add", "custom", "0123abcd"],
         &["remove", "tele"],
         &["menu"],
         &["mount"],
         &["unmount"],
-        &["add", "mount", "0123abcd"],
-        &["add", "unmount", "0123abcd"],
+        &["--native"],
+        &["-n"],
         &["--bad"],
+        &["--vid", "123"],
+        &["--busid", "/dev/sdb"],
+        &["--pid", "4873", "--pid", "4873"],
+        &["--expect-rate", "keep", "undo"],
+        &["status", "--expect-rate", "2M"],
+        &["set", "central", "--expect-rate", "1M"],
     ] {
         assert_eq!(cli(input, 2)["Ok"], false);
     }
-    assert_eq!(cli(&["-s", "0000dead", "2"], 0)["Changed"], true);
 }
 
 #[test]
 fn selecting_and_cancelling_in_terminal() {
-    for (answer, expected) in [("\n", false), ("2\n", true)] {
+    for (answer, expected) in [("\n", false), ("central\n", true)] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_dap"))
             .args(["--demo", "menu"])
             .stdin(Stdio::piped())
@@ -153,10 +196,11 @@ fn selecting_and_cancelling_in_terminal() {
 
 #[test]
 fn status_is_a_fresh_demo_each_time() {
-    cli(&["add", "云台 A", "0123abcd"], 0);
+    cli(&["set", "central"], 0);
     let s = cli(&["status"], 0);
     assert_eq!(s["State"]["Profiles"].as_array().unwrap().len(), 3);
     assert_eq!(s["State"]["Devices"][0]["Serial"], "0000DEAD");
+    assert_eq!(s["State"]["Devices"][0]["ProfileId"], "trident");
     assert_eq!(s["Changed"], false);
     assert_eq!(s["RadioVerified"], false);
 }
@@ -164,14 +208,16 @@ fn status_is_a_fresh_demo_each_time() {
 #[test]
 fn agent_calls_never_enter_the_interactive_ui() {
     let good = cli(
-        &["--serial", "0000DEAD", "--expect", "1AF12AB4", "central"],
+        &[
+            "--serial", "0000DEAD", "--expect", "1AF12AB4", "set", "central",
+        ],
         0,
     );
     assert_eq!(good["Changed"], true);
     assert!(good["Message"].as_str().unwrap().contains("临时副本"));
     assert_eq!(good["RadioVerified"], false);
-    assert_eq!(good["State"]["Devices"][0]["Id"], "375f0497");
-    let stale = cli(&["--expect", "1af12ab7", "central"], 2);
+    assert_eq!(good["State"]["Devices"][0]["Address"], "375f0497");
+    let stale = cli(&["--expect", "1af12ab7", "set", "central"], 2);
     assert_eq!(stale["Ok"], false);
     assert!(stale["Message"].as_str().unwrap().contains("预期"));
     assert_eq!(cli(&["tui"], 2)["Ok"], false);

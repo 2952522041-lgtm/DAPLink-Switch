@@ -1,8 +1,8 @@
 //! Terminal interface. Only an explicit Enter or Undo can write to a probe.
 use crate::{
     cli::clean,
-    engine::{Device, Engine, State},
-    profiles,
+    engine::{Action, Device, Engine, State},
+    usb::{Filter, Usb},
 };
 use anyhow::{ensure, Context, Result};
 use crossterm::{
@@ -12,6 +12,7 @@ use crossterm::{
     style::{Color, Print, ResetColor, SetBackgroundColor, SetForegroundColor},
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
+use std::collections::HashMap;
 use std::io::{self, IsTerminal, Write};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -35,107 +36,96 @@ impl Drop for Terminal {
     }
 }
 
+#[derive(Default)]
 struct Menu {
     state: State,
-    serial: Option<String>,
-    fixed: bool,
+    selected: Option<Usb>,
+    cursors: HashMap<Usb, String>,
     row: usize,
     note: String,
     error: bool,
 }
 impl Menu {
-    fn new(sn: Option<&str>) -> Self {
-        Self {
-            state: State {
-                profiles: profiles::defaults(),
-                devices: vec![],
-                warning: String::new(),
-            },
-            serial: sn.map(str::to_owned),
-            fixed: sn.is_some(),
-            row: 0,
-            note: String::new(),
-            error: false,
-        }
-    }
     fn device(&self) -> Option<&Device> {
-        let sn = self.serial.as_ref()?;
-        let mut ds = self.state.devices.iter().filter(|d| d.serial == *sn);
-        let d = ds.next()?;
-        ds.next().is_none().then_some(d)
+        self.state.device(self.selected.as_ref())
     }
-    fn refresh(&mut self, engine: &Engine, first: bool) {
-        self.note.clear();
-        self.error = false;
-        let state = match engine.state() {
+
+    fn focus(&mut self) {
+        self.row = self
+            .device()
+            .and_then(|d| self.cursors.get(&d.usb).or(d.profile_id.as_ref()))
+            .and_then(|id| self.state.profiles.iter().position(|p| p.id == *id))
+            .unwrap_or(0);
+        self.note = if let Some(d) = self.device() {
+            d.issue.clone()
+        } else if !self.state.devices.is_empty() {
+            "请按 Tab 选择要操作的主机。".into()
+        } else {
+            String::new()
+        };
+        if !self.state.warning.is_empty() {
+            self.note = format!("{} {}", self.state.warning, self.note);
+        }
+        self.error = !self.note.is_empty();
+    }
+
+    fn refresh(&mut self, engine: &Engine, filter: &Filter) {
+        let state = match engine.state().and_then(|s| s.select(filter)) {
             Ok(s) => s,
             Err(e) => {
-                self.state.devices.clear();
+                self.state = State::default();
+                self.selected = None;
                 self.error = true;
                 self.note = format!("{e:#}");
                 return;
             }
         };
+        self.cursors.retain(|usb, _| {
+            self.state
+                .device(Some(usb))
+                .is_some_and(|old| state.device(Some(usb)).is_some_and(|d| d.port == old.port))
+        });
+        let initial = self.state.devices.is_empty();
         self.state = state;
-        if !self.fixed && self.device().is_none() {
-            self.serial = if self.state.devices.len() == 1 {
-                Some(self.state.devices[0].serial.clone())
+        if self.device().is_none() {
+            self.selected = if (initial || filter.active()) && self.state.devices.len() == 1 {
+                Some(self.state.devices[0].usb.clone())
             } else {
                 None
             };
         }
-        if first {
-            self.row = self
-                .device()
-                .and_then(|d| self.state.profiles.iter().position(|p| p.id == d.id))
-                .unwrap_or(0);
-        }
-        self.row = self.row.min(self.state.profiles.len().saturating_sub(1));
-        if let Some(d) = self.device() {
-            self.note = d.issue.clone();
-        } else if self.fixed {
-            self.note = if self.state.warning.is_empty() {
-                "未找到唯一匹配的主机。请核对序列号。".into()
-            } else {
-                self.state.warning.clone()
-            };
-        } else if self.state.devices.len() > 1 {
-            self.note = "请按 Tab 选择要操作的主机。".into();
-        }
-        if self.note.is_empty() {
-            self.note = self.state.warning.clone();
-        }
-        self.error = !self.note.is_empty();
+        self.focus();
     }
     fn next_device(&mut self) {
-        if self.fixed || self.state.devices.is_empty() {
+        let list = &self.state.devices;
+        if list.is_empty() {
             return;
         }
-        let list = &self.state.devices;
         let next = list
             .iter()
-            .position(|d| self.serial.as_ref() == Some(&d.serial))
+            .position(|d| self.selected.as_ref() == Some(&d.usb))
             .map_or(0, |i| (i + 1) % list.len());
-        self.serial = Some(list[next].serial.clone());
-        self.note = self.device().map_or_else(
-            || "序列号重复，请仅连接一支主机。".into(),
-            |d| d.issue.clone(),
-        );
-        self.error = !self.note.is_empty();
+        self.selected = (0..list.len())
+            .map(|i| &list[(next + i) % list.len()].usb)
+            .find(|usb| self.state.device(Some(usb)).is_some())
+            .cloned();
+        self.focus();
+        if self.selected.is_none() {
+            self.note = "USB 身份重复，无法选择。".into();
+        }
     }
     fn apply(&self, engine: &Engine, undo: bool) -> Result<String> {
         let d = self.device().context("请连接并选中唯一主机。")?;
-        ensure!(d.ready, "{}", d.issue);
-        let target = if undo {
-            ensure!(!d.undo_id.is_empty(), "没有匹配的撤销记录。");
-            &d.undo_id
+        let action = if undo {
+            Action::Undo
         } else {
-            &self
-                .state
-                .profiles
-                .get(self.row)
-                .context("请先选择预设。")?
-                .id
+            Action::Set(
+                self.state
+                    .profiles
+                    .get(self.row)
+                    .context("没有可用的 profile，请检查配置。")?
+                    .clone(),
+            )
         };
         #[cfg(windows)]
         let _gate = if !engine.host.is_demo() {
@@ -143,15 +133,18 @@ impl Menu {
         } else {
             None
         };
-        Ok(engine.switch(d, target, undo)?.message)
+        Ok(engine.switch(d, action)?.message)
     }
-    fn act(&mut self, engine: &Engine, undo: bool) {
+    fn act(&mut self, engine: &Engine, filter: &Filter, undo: bool) {
         let out = self.apply(engine, undo);
-        self.refresh(engine, false);
-        match out {
-            Ok(s) => {
-                self.note = format!("{s} {}", self.note);
+        if out.is_ok() {
+            if let Some(usb) = &self.selected {
+                self.cursors.remove(usb);
             }
+        }
+        self.refresh(engine, filter);
+        match out {
+            Ok(s) => self.note = format!("{s} {}", self.note),
             Err(e) => {
                 self.note = format!("{e:#}");
                 self.error = true;
@@ -159,8 +152,11 @@ impl Menu {
         }
     }
     fn navigate(&mut self, key: KeyCode) {
+        if key == KeyCode::Tab {
+            return self.next_device();
+        }
         let n = self.state.profiles.len();
-        if n == 0 {
+        if n == 0 || self.device().is_none() && !self.state.devices.is_empty() {
             return;
         }
         match key {
@@ -168,9 +164,11 @@ impl Menu {
             KeyCode::Down | KeyCode::Char('j') => self.row = (self.row + 1) % n,
             KeyCode::Home => self.row = 0,
             KeyCode::End => self.row = n - 1,
-            KeyCode::Char(ch @ '1'..='9') if (ch as usize - 48) <= n => self.row = ch as usize - 49,
-            KeyCode::Tab => self.next_device(),
-            _ => {}
+            _ => return,
+        }
+        if let Some(usb) = &self.selected {
+            self.cursors
+                .insert(usb.clone(), self.state.profiles[self.row].id.clone());
         }
     }
 }
@@ -233,45 +231,55 @@ fn render(m: &Menu, label: &str) -> Result<()> {
     }
     line(
         0,
-        &format!("DAPLink   /   无线地址切换    ·    {label}"),
+        &format!("DAPLink   /   无线配置切换    ·    {label}"),
         Color::Cyan,
         false,
     )?;
+    let devices = &m.state.devices;
     let d = m.device();
-    let identity = if let Some(d) = d {
-        let p = m
-            .state
-            .profiles
-            .iter()
-            .find(|p| p.id == d.id)
-            .map_or("未命名", |p| &p.name);
-        format!("当前配置   {p}  {}    {}  {}", d.id, d.mode, d.rate)
-    } else if m.state.devices.is_empty() {
-        if cfg!(target_os = "linux") {
-            "请运行 dap mount，按 R 刷新".into()
+    let available = rows as usize - 10;
+    let n = devices.len().min(available - 1).max(1);
+    let start = devices
+        .iter()
+        .position(|d| Some(&d.usb) == m.selected.as_ref())
+        .map_or(0, |i| (i + 1).saturating_sub(n));
+    if devices.is_empty() {
+        let msg = if cfg!(target_os = "linux") {
+            "请运行 dap mount，按 R 刷新"
         } else {
-            "未连接   请接入 Horco V208 主机并按 R".into()
-        }
-    } else {
-        format!("检测到 {} 支探针，请按 Tab 选择", m.state.devices.len())
-    };
-    line(2, &identity, Color::White, false)?;
-    if let Some(d) = d {
-        let suffix = if label == "离线演示" {
-            "模拟主机"
-        } else {
-            &d.drive
+            "未连接主机，接入后按 R"
         };
+        line(1, msg, Color::Yellow, false)?;
+    }
+    for (i, dev) in devices.iter().enumerate().skip(start).take(n) {
+        let active = Some(&dev.usb) == m.selected.as_ref();
+        let prefix = if active { "›" } else { " " };
+        let id = dev.profile_id.as_deref().unwrap_or("未匹配");
+        let text = format!(
+            "{prefix} {}  {id}  {} {}  {}  {}",
+            dev.usb.bus_id, dev.address, dev.rate, dev.usb.serial, dev.drive
+        );
         line(
-            3,
-            &format!("USB SN     {}    {suffix}", d.serial),
-            Color::Grey,
+            (1 + i - start) as u16,
+            &text,
+            if active { Color::Cyan } else { Color::White },
             false,
         )?;
     }
-    line(4, &"─".repeat(width), Color::DarkGrey, false)?;
+    let y = n as u16 + 1;
+    if let Some(d) = d {
+        line(y, &format!("{}  {}", d.usb, d.drive), Color::Grey, false)?;
+    } else if !devices.is_empty() {
+        line(
+            y,
+            &format!("共 {} 台，Tab 选择主机", devices.len()),
+            Color::Yellow,
+            false,
+        )?;
+    }
+    line(y + 1, &"─".repeat(width), Color::DarkGrey, false)?;
     let count = m.state.profiles.len();
-    let visible = rows as usize - 10;
+    let visible = available - n;
     let first = (m.row + 1).saturating_sub(visible);
     for (i, p) in m
         .state
@@ -282,18 +290,19 @@ fn render(m: &Menu, label: &str) -> Result<()> {
         .take(visible)
     {
         let selected = i == m.row;
-        let active = d.is_some_and(|d| d.id == p.id);
-        let name = clip(&p.name, (width - 26).min(28));
-        let pad = " ".repeat((width - 26).min(28).saturating_sub(name.width()));
+        let active = d.is_some_and(|d| d.profile_id.as_ref() == Some(&p.id));
+        let name = clip(&p.name, (width - 23).min(22));
+        let pad = " ".repeat((width - 23).min(22).saturating_sub(name.width()));
         let s = format!(
-            " {} {:>2}   {name}{pad}  {}  {}",
+            "{} {name}{pad} {} {:4} {}  {}",
             if selected { "›" } else { " " },
-            i + 1,
-            p.id,
-            if active { "当前" } else { "" }
+            p.address,
+            p.rate,
+            if active { "当前" } else { "    " },
+            p.id
         );
         line(
-            5 + (i - first) as u16,
+            y + 2 + (i - first) as u16,
             &s,
             if selected {
                 Color::Black
@@ -305,8 +314,15 @@ fn render(m: &Menu, label: &str) -> Result<()> {
             selected,
         )?;
     }
-    let y = 5 + count.min(visible) as u16;
-    line(y, &"─".repeat(width), Color::DarkGrey, false)?;
+    let y = y + 2 + count.min(visible) as u16;
+    if let Some(p) = m.state.profiles.get(m.row) {
+        line(
+            y,
+            &format!("[{}]  {}", p.id, p.description),
+            Color::Grey,
+            false,
+        )?;
+    }
     let msg = if !m.note.is_empty() {
         &m.note[..]
     } else if label == "离线演示" {
@@ -331,10 +347,10 @@ fn render(m: &Menu, label: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn run(engine: &Engine, serial: Option<&str>) -> Result<u8> {
+pub fn run(engine: &Engine, filter: &Filter) -> Result<u8> {
     let _terminal = Terminal::enter()?;
-    let mut m = Menu::new(serial);
-    m.refresh(engine, true);
+    let mut m = Menu::default();
+    m.refresh(engine, filter);
     loop {
         render(&m, engine.host.label())?;
         match event::read()? {
@@ -344,7 +360,7 @@ pub fn run(engine: &Engine, serial: Option<&str>) -> Result<u8> {
                 }
                 match key.code {
                     KeyCode::Esc | KeyCode::Char('q' | 'Q') => break,
-                    KeyCode::Char('r' | 'R') => m.refresh(engine, false),
+                    KeyCode::Char('r' | 'R') => m.refresh(engine, filter),
                     KeyCode::Enter | KeyCode::Char('u' | 'U') => {
                         let (w, h) = terminal::size()?;
                         if w < 40 || h < 13 {
@@ -353,7 +369,7 @@ pub fn run(engine: &Engine, serial: Option<&str>) -> Result<u8> {
                         m.note = "正在核对设备及配置，请勿拔出探针…".into();
                         m.error = false;
                         render(&m, engine.host.label())?;
-                        m.act(engine, key.code != KeyCode::Enter);
+                        m.act(engine, filter, key.code != KeyCode::Enter);
                     }
                     k => m.navigate(k),
                 }
@@ -377,21 +393,55 @@ mod tests {
             home: dir.path().join("cfg"),
             host: &demo,
         };
-        let mut m = Menu::new(None);
-        m.refresh(&engine, true);
+        let mut m = Menu::default();
+        let filter = Filter::default();
+        m.refresh(&engine, &filter);
         m.navigate(KeyCode::Down);
         assert_eq!(m.row, 1);
-        assert_eq!(m.device().unwrap().id, "1af12ab4");
-        m.act(&engine, false);
-        assert_eq!(m.device().unwrap().id, "375f0497");
-        m.act(&engine, true);
-        assert_eq!(m.device().unwrap().id, "1af12ab4");
-        m.navigate(KeyCode::Char('3'));
+        assert_eq!(m.device().unwrap().address, "1af12ab4");
+        m.act(&engine, &filter, false);
+        assert_eq!(m.device().unwrap().address, "375f0497");
+        m.act(&engine, &filter, true);
+        assert_eq!(m.device().unwrap().address, "1af12ab4");
+        m.navigate(KeyCode::End);
         assert_eq!(m.row, 2);
         m.navigate(KeyCode::Down);
         assert_eq!(m.row, 0);
         m.navigate(KeyCode::Up);
         assert_eq!(m.row, 2);
+        Ok(())
+    }
+    #[test]
+    fn multiple_devices_keep_independent_selection_and_undo() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let demo = Demo::multiple(dir.path())?;
+        let engine = Engine {
+            home: dir.path().join("cfg"),
+            host: &demo,
+        };
+        let mut m = Menu::default();
+        let filter = Filter::default();
+        m.refresh(&engine, &filter);
+        assert!(m.device().is_none());
+        assert!(m.apply(&engine, false).is_err());
+        m.navigate(KeyCode::Tab);
+        m.navigate(KeyCode::Down);
+        m.navigate(KeyCode::Tab);
+        assert_eq!(m.row, 0);
+        m.navigate(KeyCode::End);
+        m.navigate(KeyCode::Tab);
+        assert_eq!(m.row, 1);
+        m.act(&engine, &filter, false);
+        assert_eq!(m.device().unwrap().address, "375f0497");
+        m.navigate(KeyCode::Tab);
+        assert_eq!(m.row, 2);
+        assert_eq!(m.device().unwrap().rate, "500K");
+        m.act(&engine, &filter, false);
+        assert_eq!(m.device().unwrap().address, "1af12ab7");
+        m.act(&engine, &filter, true);
+        assert_eq!(m.device().unwrap().rate, "500K");
+        m.navigate(KeyCode::Tab);
+        assert_eq!(m.device().unwrap().address, "375f0497");
         Ok(())
     }
     #[test]

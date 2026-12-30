@@ -1,5 +1,5 @@
 //! Resolve each mounted FAT volume's BSD name in IOKit and walk its own parents.
-use crate::{config, engine::Host, files::Port};
+use crate::{config, engine::Host, files::Port, usb::Usb};
 use anyhow::{ensure, Result};
 use std::{
     ffi::{c_void, CStr, CString, OsString},
@@ -106,7 +106,27 @@ impl Node {
     }
 }
 
-fn identity(bsd: &[u8]) -> Option<(String, u64)> {
+fn boot_session() -> Option<String> {
+    let mut data = [0u8; 64];
+    let mut len = data.len();
+    // SAFETY: sysctl writes at most len bytes to the supplied buffer.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"kern.bootsessionuuid".as_ptr(),
+            data.as_mut_ptr().cast(),
+            &mut len,
+            null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    let uuid = CStr::from_bytes_until_nul(&data).ok()?.to_str().ok()?;
+    (uuid.len() == 36).then(|| uuid.to_string())
+}
+
+fn identity(bsd: &[u8]) -> Option<(Usb, u64)> {
     if !bsd.starts_with(b"/dev/disk") {
         return None;
     }
@@ -131,7 +151,13 @@ fn identity(bsd: &[u8]) -> Option<(String, u64)> {
                 if unsafe { IORegistryEntryGetRegistryEntryID(node.0, &mut id) } != 0 {
                     return None;
                 }
-                return Some((sn, id));
+                let location = node
+                    .number(c"locationID")
+                    .filter(|n| *n != 0)
+                    .map(|n| format!("{:08x}", n as u32))
+                    .unwrap_or_default();
+                let usb = Usb::probe("FAED", &format!("{p:04x}"), &sn, &location)?;
+                return Some((usb, id));
             }
         }
         node = node.parent()?;
@@ -165,7 +191,7 @@ impl Host for System {
                 continue;
             }
             let bsd = bytes(&v.f_mntfromname);
-            let Some((serial, arrival)) = identity(&bsd) else {
+            let Some((usb, arrival)) = identity(&bsd) else {
                 continue;
             };
             let root = PathBuf::from(OsString::from_vec(root));
@@ -177,7 +203,8 @@ impl Host for System {
             }
             ports.push(Port {
                 root,
-                serial,
+                usb,
+                connection: boot_session().map(|boot| format!("{boot}-{arrival}")),
                 identity: String::from_utf8_lossy(&bsd).into_owned(),
                 arrival,
                 dev: Some(meta.dev()),

@@ -1,5 +1,5 @@
 //! SetupAPI maps the disk number to its own composite USB parent.
-use crate::{config::usb_parent_serial, engine::Host, files::Port};
+use crate::{engine::Host, files::Port, usb::Usb};
 use anyhow::{ensure, Context, Result};
 use std::collections::HashMap;
 use std::io;
@@ -10,7 +10,10 @@ use windows_sys::{
     Win32::{
         Devices::{
             DeviceAndDriverInstallation::*,
-            Properties::{DEVPKEY_Device_LastArrivalDate, DEVPROP_TYPE_FILETIME},
+            Properties::{
+                DEVPKEY_Device_LastArrivalDate, DEVPKEY_Device_LocationInfo, DEVPROP_TYPE_FILETIME,
+                DEVPROP_TYPE_STRING,
+            },
         },
         Foundation::{
             CloseHandle, GetLastError, ERROR_NO_MORE_ITEMS, HANDLE, INVALID_HANDLE_VALUE,
@@ -45,7 +48,7 @@ impl Drop for Info {
     }
 }
 
-// Share the old GUI's session mutex while a real command is mutating state.
+// Serialize physical writes across desktop and command-line processes.
 pub struct Guard(Handle);
 impl Drop for Guard {
     fn drop(&mut self) {
@@ -129,6 +132,28 @@ fn arrival(dev: u32) -> u64 {
     }
 }
 
+fn location(dev: u32) -> String {
+    let mut kind = 0;
+    let mut buf = [0u16; 128];
+    let mut size = size_of::<[u16; 128]>() as u32;
+    // SAFETY: buf is writable for size bytes and aligned for UTF-16.
+    let result = unsafe {
+        CM_Get_DevNode_PropertyW(
+            dev,
+            &DEVPKEY_Device_LocationInfo,
+            &mut kind,
+            buf.as_mut_ptr().cast(),
+            &mut size,
+            0,
+        )
+    };
+    if result == 0 && kind == DEVPROP_TYPE_STRING {
+        text(&buf)
+    } else {
+        String::new()
+    }
+}
+
 fn parent(mut dev: u32) -> Option<Port> {
     for _ in 0..8 {
         let mut buffer = [0u16; 512];
@@ -136,11 +161,13 @@ fn parent(mut dev: u32) -> Option<Port> {
             break;
         }
         let id = text(&buffer).to_ascii_uppercase();
-        if let Some(serial) = usb_parent_serial(&id) {
+        if let Some(usb) = Usb::windows(&id, &location(dev)) {
+            let stamp = arrival(dev);
             return Some(Port {
                 identity: id,
-                serial,
-                arrival: arrival(dev),
+                usb,
+                connection: (stamp != 0).then(|| stamp.to_string()),
+                arrival: stamp,
                 ..Default::default()
             });
         }
