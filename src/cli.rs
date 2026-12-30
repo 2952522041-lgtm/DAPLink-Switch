@@ -2,7 +2,7 @@ mod args;
 mod settings;
 
 use crate::{
-    engine::{Action, Demo, Engine, Host, Outcome, State},
+    engine::{Action, Demo, Engine, Host, Outcome, State, REPLUG},
     profiles,
 };
 use anyhow::{ensure, Result};
@@ -58,8 +58,11 @@ impl Cli {
 }
 
 impl Options {
-    fn report(&self, reply: Outcome, state: Option<&State>) -> Result<u8> {
+    fn report(&self, mut reply: Outcome, state: Option<&State>) -> Result<u8> {
         if self.json {
+            if reply.replug {
+                reply.message.push_str(REPLUG);
+            }
             println!(
                 "{}",
                 serde_json::json!({"Ok":true,"Changed":reply.changed,
@@ -68,6 +71,10 @@ impl Options {
         } else if !reply.message.is_empty() {
             let style = if reply.changed { SUCCESS } else { ACCENT };
             anstream::println!("{style}{}{style:#}", clean(&reply.message));
+            if reply.replug {
+                let emphasis = WARNING.bold();
+                anstream::println!("{emphasis}【重要】{REPLUG}{emphasis:#}");
+            }
         }
         Ok(0)
     }
@@ -120,7 +127,7 @@ impl Options {
         };
         let d = match state.devices.as_slice() {
             [] => anyhow::bail!(
-                "未检测到 Horco V208 主机，请检查 USB 和配置盘。{}",
+                "未检测到 Horco V208 烧录器主机，请检查 USB 和配置盘。{}",
                 state.warning
             ),
             [only] => only,
@@ -166,14 +173,14 @@ fn show(e: &Engine, state: &State) {
     let note = if e.host.is_demo() {
         "不会访问 USB"
     } else {
-        "写入后请手动重新插拔主机"
+        "写入后需手动重新插拔烧录器主机才能生效"
     };
     println!(
         "{HEADING}DAPLink{HEADING:#}  ·  {}  ·  {note}\n",
         e.host.label()
     );
     if state.devices.is_empty() && state.warning.is_empty() {
-        println!("  {WARNING}暂未发现 Horco V208。请检查主机和配置盘。{WARNING:#}");
+        println!("  {WARNING}暂未发现 Horco V208。请检查烧录器主机和配置盘。{WARNING:#}");
     }
     for (i, d) in state.devices.iter().enumerate() {
         let (id, style) = if d.profile_matches.is_empty() {
@@ -194,12 +201,12 @@ fn show(e: &Engine, state: &State) {
             &d.usb.bus_id
         };
         println!(
-            "  {HEADING}{}  Bus {}{HEADING:#}  {style}{id}{style:#}  {}  {}  {}",
+            "  {HEADING}烧录器主机 {}  Bus {}{HEADING:#}  {style}{id}{style:#}  {}  {}  模式 {}",
             i + 1,
             clean(bus),
             clean(&d.address),
             clean(&d.rate),
-            clean(&d.mode)
+            d.mode_label()
         );
         println!(
             "     {}:{}  SN {}  {}",
@@ -232,7 +239,7 @@ fn show(e: &Engine, state: &State) {
             .max(heading.len());
         println!("\n  {HEADING}{heading:width$}  序号  无线地址  速率  名称与说明{HEADING:#}");
         for p in &state.profiles {
-            let current = state.devices.iter().any(|d| p.matches(&d.address, &d.rate));
+            let current = state.devices.iter().any(|d| d.matches(p));
             let style = if current { SUCCESS } else { ACCENT };
             let rate = p.fixed_rate().unwrap_or("keep");
             let description = if p.description.is_empty() {

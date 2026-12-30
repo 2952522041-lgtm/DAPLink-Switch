@@ -81,8 +81,12 @@ impl Profile {
         format!("{}/{}", self.source.namespace(), self.id)
     }
 
-    pub fn matches(&self, address: &str, rate: &str) -> bool {
-        self.address == address && self.fixed_rate().is_none_or(|r| r == rate)
+    pub fn target(&self) -> config::Target<'_> {
+        config::Target {
+            mode: "master",
+            address: &self.address,
+            rate: self.fixed_rate(),
+        }
     }
 }
 
@@ -194,11 +198,15 @@ rate="keep"
         assert_eq!(all.len(), 4);
         for (rate, n) in [("2M", 2), ("500K", 4), ("unknown", 2), ("", 2)] {
             assert_eq!(
-                all.iter().filter(|p| p.matches("1af12ab4", rate)).count(),
+                all.iter()
+                    .filter(|p| p.target().matches("master", "1af12ab4", rate))
+                    .count(),
                 n
             );
         }
-        assert!(all.iter().all(|p| !p.matches("00000000", "2M")));
+        assert!(all
+            .iter()
+            .all(|p| !p.target().matches("master", "00000000", "2M")));
         assert_eq!(choose(&all, "shared/Bench")?, &all[0]);
         assert!(choose(&all, "local/bench")
             .unwrap_err()

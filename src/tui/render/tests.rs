@@ -10,12 +10,12 @@ fn widths_controls_and_long_diagnostics() {
     let symbols = "⚙️".repeat(12);
     assert!(clip(&symbols, 9).width() <= 9);
     assert!(wrap(&symbols, 10, 3).iter().all(|s| s.width() <= 10));
-    let text = "已写入并校验 375f0497。请先卸载配置盘，再手动重新插拔主机。";
+    let text = "已写入并校验 375f0497。手动重新插拔烧录器主机后才会生效！";
     assert_eq!(
         wrap(text, 38, 2),
         [
             "已写入并校验 375f0497。",
-            "请先卸载配置盘，再手动重新插拔主机。"
+            "手动重新插拔烧录器主机后才会生效！"
         ]
     );
     assert_eq!(wrap(text, 86, 2), [text]);
@@ -90,7 +90,7 @@ fn first_run_and_all_current_rows_fit_the_terminal() -> anyhow::Result<()> {
 }
 
 #[test]
-fn narrow_screen_shows_rate_only_change_and_keep() -> anyhow::Result<()> {
+fn narrow_screen_shows_mode_rate_and_keep() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let demo = Demo::multiple(dir.path())?;
     let engine = Engine {
@@ -109,9 +109,12 @@ fn narrow_screen_shows_rate_only_change_and_keep() -> anyhow::Result<()> {
     v.navigate(KeyCode::Home);
     let lines = layout(&screen, "Windows USB", 38, 13);
     let active = lines.iter().position(|l| l.text.contains("1-2")).unwrap();
-    assert!(lines[active].text.ends_with("1af12ab4 500K"));
-    assert!(lines[active + 1].text.ends_with("1af12ab4 2M"));
+    assert!(lines[active].text.ends_with("1af12ab4 500K usb"));
+    assert!(lines[active + 1].text.ends_with("1af12ab4 2M   master"));
     assert!(lines[active + 1].text.contains("目标"));
+    assert!(lines
+        .iter()
+        .any(|l| l.text.contains("烧录器主机") && l.text.contains("模式")));
     screen.view.navigate(KeyCode::Up);
     assert!(fits((40, 13)));
     assert!(!fits((40, 12)));
@@ -122,10 +125,16 @@ fn narrow_screen_shows_rate_only_change_and_keep() -> anyhow::Result<()> {
         assert!(lines
             .iter()
             .any(|l| l.base == FOCUS && l.text.contains("Tele")));
-        assert!(lines.iter().any(|l| l.text.ends_with("1af12ab7 500K 保持")));
+        assert!(lines
+            .iter()
+            .any(|l| l.text.ends_with("1af12ab7 500K master")));
         assert!(lines.iter().any(|l| l.text.contains("1-2")));
         assert!(lines.last().unwrap().text.contains("Q 退出"));
     }
+    let wide = layout(&screen, "Windows USB", 76, 24);
+    assert!(wide
+        .iter()
+        .any(|l| l.text.contains("500K 保持") && l.text.ends_with("master")));
     Ok(())
 }
 
@@ -147,6 +156,44 @@ fn two_hosts() -> anyhow::Result<Screen> {
 }
 
 #[test]
+fn mode_only_preview_and_replug_banner_fit_even_without_color() -> anyhow::Result<()> {
+    let mut screen = two_hosts()?;
+    screen.demo = false;
+    screen.view.state.devices[0].mode = "slave".into();
+    screen.view.state.devices[0].profile_matches.clear();
+    screen.view.navigate(KeyCode::Tab);
+    assert_eq!(screen.view.row(), None);
+    screen.view.navigate(KeyCode::Home);
+    assert_eq!(bars::next_key(&screen), "Enter");
+    for width in [38, 76] {
+        let lines = layout(&screen, "Linux", width, 13);
+        assert!(lines.iter().any(|l| l.text.contains("slave → master")));
+        assert!(lines
+            .iter()
+            .any(|l| l.text.contains("目标") && l.text.ends_with("master")));
+        assert!(!lines.iter().any(|l| l.text.contains("无需写入")));
+    }
+    screen
+        .view
+        .finish_write(screen.view.device().unwrap().port.clone(), true);
+    screen.notice = Some(Ok("已写入并校验".into()));
+    for width in 38..=116 {
+        let lines = layout(&screen, "Linux", width, 13);
+        assert!(lines.iter().any(|l| l.text.contains("已写入并校验")));
+        assert!(lines.iter().any(|l| l.base == Paint(Navy, Amber)
+            && l.text.contains("手动重新插拔")
+            && l.text.contains("才会生效")));
+        assert!(lines.iter().all(|l| l.text.width() <= width));
+        assert!(lines.last().unwrap().text.contains("Q 退出"));
+    }
+    screen.writing = true;
+    let lines = layout(&screen, "Linux", 38, 13);
+    assert!(lines.iter().any(|l| l.text.contains("请勿拔出")));
+    assert!(!lines.iter().any(|l| l.text.contains("手动重新插拔")));
+    Ok(())
+}
+
+#[test]
 fn primary_shortcut_tracks_device_selection_preview_and_undo() -> anyhow::Result<()> {
     let mut screen = two_hosts()?;
     assert_eq!(bars::next_key(&screen), "Tab");
@@ -157,14 +204,17 @@ fn primary_shortcut_tracks_device_selection_preview_and_undo() -> anyhow::Result
     screen.writing = true;
     assert_eq!(bars::next_key(&screen), "");
     screen.writing = false;
-    screen.view.clear_preview();
+    screen
+        .view
+        .finish_write(screen.view.device().unwrap().port.clone(), false);
     let undo = &mut screen.view.state.devices[0].undo;
+    undo.mode = Some("slave".into());
     undo.address = Some("0123abcd".into());
     undo.rate = Some("500K".into());
     assert_eq!(bars::next_key(&screen), "U");
     let lines = layout(&screen, "离线演示", 76, 24);
     assert!(lines[5].text.contains("撤销") && lines[5].text.contains("0123abcd"));
-    assert!(lines[5].text.ends_with("500K"));
+    assert!(lines[5].text.contains("500K") && lines[5].text.ends_with("slave"));
     Ok(())
 }
 
@@ -221,7 +271,7 @@ fn long_fields_never_push_values_or_keys_out_of_the_viewport() -> anyhow::Result
     let state = &mut screen.view.state;
     state.devices[0].usb.bus_id = "1234-5.6.7.8.9".into();
     state.devices[0].drive = "/media/测试".repeat(12);
-    state.profiles[1].name = "主机🚀".repeat(12);
+    state.profiles[1].name = "烧录器主机🚀".repeat(12);
     state.profiles[1].description = "备用主板".repeat(40);
     state.warning = "长诊断信息。".repeat(50);
     screen.view.navigate(KeyCode::Tab);

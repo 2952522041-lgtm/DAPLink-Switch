@@ -169,6 +169,26 @@ fn mount_reuse_and_unmount_only_the_dedicated_volume() -> Result<()> {
 }
 
 #[test]
+fn mount_accepts_all_supported_modes_and_rejects_unknown_ones() -> Result<()> {
+    let f = Fixture::new()?;
+    let root = f.managed();
+    f.mounted(&root)?;
+    for mode in ["usb", "slave", "master", "unknown"] {
+        fs::write(
+            root.join("CONF.TXT"),
+            format!("[base]\nmode={mode}\naddr=12345678\n"),
+        )?;
+        let result = f
+            .volumes()
+            .change(Action::Mount, &Filter::default(), UID, |_, _, _| {
+                panic!("volume is already mounted")
+            });
+        assert_eq!(result.is_ok(), mode != "unknown", "{mode}");
+    }
+    Ok(())
+}
+
+#[test]
 fn never_detach_external_or_replaced_mounts() -> Result<()> {
     let f = Fixture::new()?;
     let v = f.volumes();

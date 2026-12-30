@@ -7,7 +7,25 @@ pub struct Config {
     pub address: String,
     pub rate: String,
     offset: usize,
+    mode_range: std::ops::Range<usize>,
     rate_range: Option<std::ops::Range<usize>>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Target<'a> {
+    pub mode: &'a str,
+    pub address: &'a str,
+    pub rate: Option<&'a str>,
+}
+
+impl Target<'_> {
+    pub fn matches(self, mode: &str, address: &str, rate: &str) -> bool {
+        self.mode == mode && self.address == address && self.rate.is_none_or(|r| r == rate)
+    }
+}
+
+fn known_mode(mode: &str) -> bool {
+    matches!(mode, "master" | "slave" | "usb")
 }
 
 pub const RATES: [&str; 4] = ["2M", "1M", "500K", "125K"];
@@ -18,19 +36,29 @@ pub fn known_rate(s: &str) -> bool {
 
 impl Config {
     // Offsets refer to the original bytes, including non-UTF-8 comments.
-    pub fn patched(&self, raw: &[u8], target: &str, rate: Option<&str>) -> Result<Vec<u8>> {
-        let target = address(target)?;
+    pub fn patched(&self, raw: &[u8], target: Target<'_>) -> Result<Vec<u8>> {
+        ensure!(known_mode(target.mode), "未知的目标模式。");
+        let address = address(target.address)?;
         let mut out = raw.to_vec();
-        if target != self.address {
-            out[self.offset..self.offset + 8].copy_from_slice(target.as_bytes());
+        if address != self.address {
+            out[self.offset..self.offset + 8].copy_from_slice(address.as_bytes());
         }
-        if let Some(rate) = rate {
+        // Both mode and rate can change length, and either section can come first.
+        let mut edits = Vec::new();
+        if target.mode != self.mode {
+            edits.push((self.mode_range.clone(), target.mode));
+        }
+        if let Some(rate) = target.rate {
             ensure!(
                 known_rate(rate) && known_rate(&self.rate),
                 "设备速率缺失或未知，只能使用 rate 为 keep 的 profile。"
             );
             let range = self.rate_range.clone().context("缺少速率字段。")?;
-            out.splice(range, rate.bytes());
+            edits.push((range, rate));
+        }
+        edits.sort_unstable_by_key(|(range, _)| std::cmp::Reverse(range.start));
+        for (range, value) in edits {
+            out.splice(range, value.bytes());
         }
         ensure!(out.len() <= 4096, "修改后的配置超过 4096 字节。");
         Ok(out)
@@ -123,6 +151,8 @@ pub fn parse(raw: &[u8]) -> Result<Config> {
         if key.eq_ignore_ascii_case(b"mode") {
             ensure!(c.mode.is_empty() && !val.is_empty(), "mode 缺失或重复。");
             c.mode = std::str::from_utf8(val)?.to_ascii_lowercase();
+            let start = val.as_ptr() as usize - raw.as_ptr() as usize;
+            c.mode_range = start..start + val.len();
         } else if key.eq_ignore_ascii_case(b"addr") {
             ensure!(c.address.is_empty(), "addr 重复。");
             c.address = address(std::str::from_utf8(val)?)?;
@@ -137,7 +167,7 @@ pub fn parse(raw: &[u8]) -> Result<Config> {
         }
     }
     ensure!(
-        !c.address.is_empty() && matches!(c.mode.as_str(), "master" | "slave" | "usb"),
+        !c.address.is_empty() && known_mode(&c.mode),
         "请核对 [base] 下的 mode 和 addr。"
     );
     Ok(c)
@@ -181,21 +211,39 @@ mod tests {
     }
     #[test]
     fn patch_different_lengths_without_touching_other_bytes() -> Result<()> {
-        let original = b"\xef\xbb\xbf[advance]\r\nRate = 2M   ; \xff\r\nesp_down=enable\r\n[base]\naddr=ABCD1234\nmode=master\n";
-        let long = parse(original)?.patched(original, "abcd1234", Some("125K"))?;
-        assert_eq!(long,b"\xef\xbb\xbf[advance]\r\nRate = 125K   ; \xff\r\nesp_down=enable\r\n[base]\naddr=ABCD1234\nmode=master\n");
+        let original = b"\xef\xbb\xbf[advance]\r\nRate = 2M   ; \xff\r\nesp_down=enable\r\n[base]\naddr=ABCD1234\nMode = usb  # \xfe\n";
+        let target = Target {
+            mode: "master",
+            address: "abcd1234",
+            rate: Some("125K"),
+        };
+        let long = parse(original)?.patched(original, target)?;
+        assert_eq!(long,b"\xef\xbb\xbf[advance]\r\nRate = 125K   ; \xff\r\nesp_down=enable\r\n[base]\naddr=ABCD1234\nMode = master  # \xfe\n");
+        let undo = Target {
+            mode: "usb",
+            rate: Some("2M"),
+            ..target
+        };
+        assert_eq!(parse(&long)?.patched(&long, undo)?, original);
+        let raw = b"[base]\rmode=slave\raddr=aabbccdd\r[advance]\rrate=2M";
         assert_eq!(
-            parse(&long)?.patched(&long, "abcd1234", Some("2M"))?,
-            original
+            parse(raw)?.patched(raw, target)?,
+            b"[base]\rmode=master\raddr=abcd1234\r[advance]\rrate=125K"
         );
         let base = "[base]\naddr=abcdef00\nmode=master\n[advance]\n";
         for suffix in ["", "rate=", "rate=weird", "rate=2 m"] {
             let raw = format!("{base}{suffix}");
             let cfg = parse(raw.as_bytes())?;
-            assert!(cfg.patched(raw.as_bytes(), "12345678", Some("2M")).is_err());
+            assert!(cfg.patched(raw.as_bytes(), target).is_err());
             assert_eq!(
-                cfg.patched(raw.as_bytes(), "12345678", None)?,
-                raw.replace("abcdef00", "12345678").as_bytes()
+                cfg.patched(
+                    raw.as_bytes(),
+                    Target {
+                        rate: None,
+                        ..target
+                    }
+                )?,
+                raw.replace("abcdef00", "abcd1234").as_bytes()
             );
         }
         for suffix in ["rate=2M\nRATE=1M", "rate=\nrate=1M", "[advance]", "rate:2M"] {

@@ -31,11 +31,27 @@ pub struct Device {
 }
 
 impl Device {
+    pub fn mode_label(&self) -> &str {
+        if self.mode.is_empty() {
+            "未知"
+        } else {
+            &self.mode
+        }
+    }
+
+    pub fn matches(&self, profile: &Profile) -> bool {
+        profile
+            .target()
+            .matches(&self.mode, &self.address, &self.rate)
+    }
+
     pub fn undo_label(&self) -> Option<String> {
+        let target = self.undo.target()?;
         Some(format!(
-            "{}  {}",
-            self.undo.address.as_ref()?,
-            self.undo.rate.as_deref().unwrap_or("保持原速率")
+            "{}  {}  {}",
+            target.mode,
+            target.address,
+            target.rate.unwrap_or("保持原速率")
         ))
     }
 }
@@ -74,16 +90,25 @@ impl State {
     }
 }
 
+pub const REPLUG: &str = if cfg!(windows) {
+    "手动重新插拔烧录器主机后才会生效！"
+} else if cfg!(target_os = "macos") {
+    "先弹出配置盘，手动重新插拔后才会生效！"
+} else {
+    "先卸载配置盘，手动重新插拔后才会生效！"
+};
+
 #[derive(Default, Debug)]
 pub struct Outcome {
     pub message: String,
     pub changed: bool,
+    pub replug: bool,
 }
 impl Outcome {
     pub fn note(msg: impl Into<String>) -> Self {
         Self {
             message: msg.into(),
-            changed: false,
+            ..Default::default()
         }
     }
 }
@@ -136,17 +161,20 @@ impl Demo {
             &Store::new(&root.join("state")).shared,
             profiles::DEMO.as_bytes(),
         )?;
-        Ok(Self(Self::volume(root.join("Horco V208"), "2M")?, None))
+        Ok(Self(
+            Self::volume(root.join("Horco V208"), "master", "2M")?,
+            None,
+        ))
     }
     pub fn multiple(root: &Path) -> Result<Self> {
         let mut demo = Self::create(root)?;
-        demo.1 = Some(Self::volume(root.join("Horco V208 B"), "500K")?);
+        demo.1 = Some(Self::volume(root.join("Horco V208 B"), "usb", "500K")?);
         Ok(demo)
     }
-    fn volume(dir: PathBuf, rate: &str) -> Result<PathBuf> {
+    fn volume(dir: PathBuf, mode: &str, rate: &str) -> Result<PathBuf> {
         fs::create_dir(&dir)?;
         fs::write(dir.join("README.TXT"), b"Horco CMSIS-DAP V208\r\n")?;
-        fs::write(dir.join("CONF.TXT"), format!("[base]\r\nmode=master\r\naddr=1af12ab4\r\n[advance]\r\nrate={rate}\r\nesp_down=enable\r\n"))?;
+        fs::write(dir.join("CONF.TXT"), format!("[base]\r\nmode={mode}\r\naddr=1af12ab4\r\n[advance]\r\nrate={rate}\r\nesp_down=enable\r\n"))?;
         Ok(dir)
     }
 }
@@ -208,7 +236,7 @@ impl Engine<'_> {
                 d.profile_matches = state
                     .profiles
                     .iter()
-                    .filter(|p| p.matches(&d.address, &d.rate))
+                    .filter(|p| d.matches(p))
                     .map(Profile::key)
                     .collect();
                 let dir = self.backups(&p.usb)?;
@@ -216,7 +244,6 @@ impl Engine<'_> {
                     ports.iter().filter(|x| x.usb == p.usb).count() == 1,
                     "相同 USB 身份对应多个设备或挂载盘，已停止操作。"
                 );
-                ensure!(d.mode == "master", "仅无线主机可写，当前为 {}。", d.mode);
                 ensure!(!p.readonly, "配置盘为只读。");
                 d.undo = files::previous(&dir, p.connection.as_deref(), &cfg).unwrap_or_default();
                 d.ready = true;
@@ -266,22 +293,18 @@ impl Engine<'_> {
         let old = p.bytes()?;
         let cfg = config::parse(&old)?;
         ensure!(
-            cfg.mode == "master" && cfg.address == d.address && cfg.rate == d.rate,
-            "无线模式、地址或速率已变化，请刷新后再试。"
+            cfg.mode == d.mode && cfg.address == d.address && cfg.rate == d.rate,
+            "模式、地址或速率已变化，请刷新后再试。"
         );
         let connection = p.connection.as_deref();
-        let (address, rate) = match &action {
+        let target = match &action {
             Action::Undo => {
-                let address = d
-                    .undo
-                    .address
-                    .as_deref()
-                    .context("本次连接没有匹配的撤销记录。")?;
+                let target = d.undo.target().context("本次连接没有匹配的撤销记录。")?;
                 ensure!(
                     files::previous(&dir, connection, &cfg).as_ref() == Some(&d.undo),
                     "撤销记录已变化。"
                 );
-                (address, d.undo.rate.as_deref())
+                target
             }
             Action::Set(profile) | Action::SetById(profile, _) => {
                 let profiles = Store::new(&self.home).load()?.profiles;
@@ -291,19 +314,24 @@ impl Engine<'_> {
                     profiles.contains(profile)
                 };
                 ensure!(valid, "profile 已变化，请刷新后再试。");
-                (profile.address.as_str(), profile.fixed_rate())
+                profile.target()
             }
         };
-        let expected = cfg.patched(&old, address, rate)?;
+        let expected = cfg.patched(&old, target)?;
+        let config::Target {
+            mode,
+            address,
+            rate,
+        } = target;
         if old == expected {
             return Ok(Outcome::note(format!(
-                "当前配置已匹配 {address}，未重复写入。"
+                "当前配置已匹配 {mode} {address}，未重复写入。"
             )));
         }
         let mut file = files::locked_conf(p)?;
         self.confirm(p, filter)?;
         ensure!(files::read_fd(&mut file, 4096)? == old, "配置已变化。");
-        let backup = files::backup(&dir, connection, &cfg, address, rate, &old)?;
+        let backup = files::backup(&dir, connection, &cfg, target, &old)?;
         self.confirm(p, filter)?;
         ensure!(
             files::read_fd(&mut file, 4096)? == old,
@@ -349,10 +377,8 @@ impl Engine<'_> {
 
         let text = if self.host.is_demo() {
             "仅更新了临时副本，没有访问 USB。"
-        } else if cfg!(windows) {
-            "请手动重新插拔主机，再核对目标板。"
         } else {
-            "请先卸载配置盘，再手动重新插拔主机。"
+            ""
         };
         let rate = rate.unwrap_or("保持原速率");
         let note = if connection.is_none() {
@@ -362,7 +388,8 @@ impl Engine<'_> {
         };
         Ok(Outcome {
             changed: true,
-            message: format!("已写入并校验 {address} {rate}。{text}{note}"),
+            replug: !self.host.is_demo(),
+            message: format!("已写入并校验 {address} {rate}，模式 {mode}。{text}{note}"),
         })
     }
 }

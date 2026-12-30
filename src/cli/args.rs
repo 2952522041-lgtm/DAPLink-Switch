@@ -13,7 +13,7 @@ const STYLES: Styles = Styles::styled()
 #[command(
     name = "dap", bin_name = "dap", display_name = "daplink-switch", no_binary_name = true,
     version = format!("{} ({})", env!("CARGO_PKG_VERSION"), std::env::consts::OS),
-    about = "DAPLink Switch · Horco V208 无线主机配置切换",
+    about = "DAPLink Switch · Horco V208 烧录器主机配置切换",
     styles = STYLES,
     after_help = "交互终端默认打开 TUI，脚本默认查询状态。用 dap <命令> --help 查看详情。\n筛选条件须同时命中唯一设备。写入前请停止调试、烧录和串口通信。"
 )]
@@ -30,10 +30,10 @@ pub struct Cli {
 #[derive(Args, Default)]
 #[group(multiple = false)]
 struct DemoArgs {
-    /// 单台主机离线演示，不访问 USB
+    /// 单台烧录器主机离线演示，不访问 USB
     #[arg(long)]
     demo: bool,
-    /// 两台同序列号主机离线演示，不访问 USB
+    /// 两台同序列号烧录器主机离线演示，不访问 USB
     #[arg(long)]
     demo_multi: bool,
 }
@@ -101,7 +101,7 @@ pub(super) struct MountArgs {
 
 #[derive(Subcommand)]
 pub(super) enum Command {
-    /// 查看主机、当前配置和全部 profile
+    /// 查看烧录器主机、当前模式和全部 profile
     #[command(visible_alias = "list")]
     Status(Query),
     /// 查看各目录、配置文件、订阅源和同步状态，首次创建模板
@@ -111,9 +111,9 @@ pub(super) enum Command {
         after_help = "导入会替换整个共享清单。用 dap sync --stdin --dry-run < profiles.toml 预览。\n在终端粘贴请运行 dap tui 并按 P。"
     )]
     Sync(SyncArgs),
-    /// 按 profile ID 切换，例如 dap set shared/central
+    /// 应用 profile 并切到 master 模式，例如 dap set shared/central
     #[command(
-        after_help = "ID 重名时用 local/ 或 shared/ 限定来源，仍重名时请在 TUI 逐行选择。\n写入后请手动重新插拔主机并核对目标板。Linux 和 macOS 请先卸载配置盘。"
+        after_help = "支持 master、usb 和 slave。即使地址和速率相同，也会将 usb 或 slave 改为 master。\nID 重名时用 local/ 或 shared/ 限定来源，仍重名时请在 TUI 逐行选择。\nLinux 和 macOS 请先卸载或弹出配置盘。写入后需手动重新插拔烧录器主机才能生效。"
     )]
     Set {
         /// 运行 dap list 查看可用的 profile ID
@@ -121,11 +121,11 @@ pub(super) enum Command {
         #[command(flatten)]
         args: WriteArgs,
     },
-    /// 撤销该主机本次连接中的最近一次切换
+    /// 撤销烧录器主机本次连接中的最近一次切换，恢复原模式
     Undo(WriteArgs),
-    /// 终端界面，Tab 换主机，↑↓ 预览，Enter 应用
+    /// 终端界面，Tab 切换烧录器主机，↑↓ 预览，Enter 应用
     #[command(
-        after_help = "未连接主机时也可浏览 profile。S 同步，P 粘贴导入，R 刷新本地列表和设备。\n首次仅有一台时自动选中，断开后按 Tab 重新选择。U 撤销，Q 或 Esc 退出。"
+        after_help = "未连接烧录器主机时也可浏览 profile。S 同步，P 粘贴导入，R 刷新本地列表和设备。\n只有一台时自动选中，多台时按 Tab 选择。应用时切到 master。U 撤销，Q 或 Esc 退出。"
     )]
     Tui(Interactive),
     /// 挂载 Linux / WSL 2 配置盘

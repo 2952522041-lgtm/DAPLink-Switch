@@ -14,9 +14,6 @@ impl Host for Probes {
             .clone()
             .ok_or_else(|| anyhow::anyhow!("模拟扫描错误"))
     }
-    fn is_demo(&self) -> bool {
-        true
-    }
 }
 
 fn custom(address: &str) -> String {
@@ -78,7 +75,7 @@ fn offline_scan_failure_and_filter_errors_keep_local_profiles() -> Result<()> {
 }
 
 #[test]
-fn selection_never_follows_a_replacement_or_remaining_device() -> Result<()> {
+fn single_device_is_always_selected_without_reusing_a_previous_preview() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let probes = Probes::default();
     let engine = Engine {
@@ -93,12 +90,14 @@ fn selection_never_follows_a_replacement_or_remaining_device() -> Result<()> {
     probes.0.replace(Some(ports.clone()));
     view.update(engine.state()?);
     assert_eq!(view.preview().unwrap().id, "central");
+    view.navigate(KeyCode::Tab);
+    view.navigate(KeyCode::End);
+    view.navigate(KeyCode::Tab);
+    assert_eq!(view.preview().unwrap().id, "central");
     probes.0.replace(Some(ports[1..].to_vec()));
     view.update(engine.state()?);
-    assert!(view.device().is_none());
-    assert!(view.action(false).is_err());
-    view.navigate(KeyCode::Tab);
     assert_eq!(view.device().unwrap().usb.bus_id, "1-2");
+    assert!(view.action(false).is_err());
     assert_eq!(view.row(), None);
     view.navigate(KeyCode::Down);
     assert_eq!(view.row(), Some(0));
@@ -106,16 +105,81 @@ fn selection_never_follows_a_replacement_or_remaining_device() -> Result<()> {
     new_probe.connection = Some("new-connection".into());
     probes.0.replace(Some(vec![new_probe]));
     view.update(engine.state()?);
-    assert!(view.device().is_none());
-    view.navigate(KeyCode::Tab);
+    assert_eq!(view.device().unwrap().usb.bus_id, "1-2");
     assert!(view.action(false).is_err());
     probes.0.replace(Some(vec![]));
     view.update(engine.state()?);
     probes.0.replace(Some(ports[..1].to_vec()));
     view.update(engine.state()?);
-    assert!(view.device().is_none());
-    view.navigate(KeyCode::Tab);
+    assert_eq!(view.device().unwrap().usb.bus_id, "1-1");
     assert!(view.preview().is_none());
+    view.navigate(KeyCode::Down);
+    let mut state = engine.state()?;
+    state.devices[0].mode = "usb".into();
+    view.update(state);
+    assert!(view.preview().is_none());
+    Ok(())
+}
+
+#[test]
+fn replug_reminders_follow_the_written_connection_across_refresh_and_navigation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut ports = Demo::multiple(dir.path())?.scan()?;
+    let probes = Probes(RefCell::new(Some(ports.clone())));
+    let engine = Engine {
+        home: dir.path().join("state"),
+        host: &probes,
+    };
+    let mut screen = Screen::default();
+    let (tx, _rx) = mpsc::sync_channel(1);
+    let write = |screen: &mut Screen, undo| -> Result<()> {
+        let result = worker::change(&engine, &Filter::default(), screen.view.action(undo)?);
+        screen.receive(Update {
+            state: engine.state()?,
+            result: Some(result),
+            synced: None,
+        });
+        Ok(())
+    };
+    screen.view.update(engine.state()?);
+    screen.key(KeyCode::Tab, &tx)?;
+    screen.key(KeyCode::Home, &tx)?;
+    write(&mut screen, false)?;
+    assert!(!screen.view.needs_replug(), "already matched");
+    screen.key(KeyCode::Down, &tx)?;
+    write(&mut screen, false)?;
+    assert!(screen.view.needs_replug());
+    screen.key(KeyCode::Up, &tx)?;
+    let mut refreshed = engine.state()?;
+    refreshed.synced_at = Some("2026-12-30T12:00:00Z".into());
+    screen.receive(Update {
+        state: refreshed,
+        result: None,
+        synced: None,
+    });
+    assert!(screen.view.needs_replug());
+    screen.key(KeyCode::Tab, &tx)?;
+    assert!(!screen.view.needs_replug());
+    screen.key(KeyCode::Home, &tx)?;
+    write(&mut screen, false)?;
+    assert_eq!(screen.view.device().unwrap().mode, "master");
+    assert!(screen.view.needs_replug());
+    write(&mut screen, true)?;
+    assert_eq!(screen.view.device().unwrap().mode, "usb");
+    assert!(screen.view.needs_replug());
+    ports[1].connection = Some("reconnected".into());
+    probes.0.replace(Some(ports.clone()));
+    screen.view.update(engine.state()?);
+    assert!(screen.view.device().is_none());
+    screen.key(KeyCode::Tab, &tx)?;
+    assert!(screen.view.needs_replug());
+    screen.key(KeyCode::Tab, &tx)?;
+    assert!(!screen.view.needs_replug());
+    probes.0.replace(Some(vec![]));
+    screen.view.update(engine.state()?);
+    probes.0.replace(Some(ports[..1].to_vec()));
+    screen.view.update(engine.state()?);
+    assert!(!screen.view.needs_replug());
     Ok(())
 }
 
@@ -236,6 +300,7 @@ fn worker_refreshes_without_input_then_processes_explicit_writes() -> Result<()>
             assert_eq!(screen.view.device().unwrap().rate, "2M");
             assert!(screen.view.preview().is_none());
             assert!(screen.notice.as_ref().unwrap().is_ok());
+            assert!(!screen.view.needs_replug(), "demo only");
             send.send(Request::Refresh)?;
             assert!(!screen.receive(updates.recv_timeout(Duration::from_secs(3))?));
             assert!(screen.notice.as_ref().unwrap().is_ok());

@@ -19,7 +19,7 @@ pub(super) fn fits((cols, rows): (u16, u16)) -> bool {
     cols >= 40 && rows >= 13
 }
 
-// Reserve the address, rate and current marker before clipping either name.
+// Reserve the address, rate and mode before clipping either name.
 // The same column stops apply to both tables, even in a 40-column terminal.
 struct Columns {
     role: usize,
@@ -32,13 +32,14 @@ struct Columns {
 impl Columns {
     fn new(width: usize) -> Self {
         let name = width * 32 / 100;
-        let address = (width * 56 / 100).min(width - 18);
+        let marker = width - if width >= 60 { 8 } else { 6 };
+        let address = (width * 56 / 100).min(marker - 14);
         Self {
             role: name - if width >= 60 { 7 } else { 5 },
             name,
             address,
-            rate: (width * 74 / 100).clamp(address + 9, width - 9),
-            marker: width - if width >= 60 { 8 } else { 4 },
+            rate: (width * 74 / 100).clamp(address + 9, marker - 5),
+            marker,
         }
     }
 
@@ -77,7 +78,9 @@ impl Columns {
             &clip(&bus, self.role - 3),
             if active { Paint(Cyan, Navy) } else { PLAIN },
         );
-        if active {
+        if !d.ready {
+            line.at(self.role - 1, " 锁定 ", Paint(Navy, Amber));
+        } else if active {
             line.at(self.role - 1, " 当前 ", Paint(Navy, Mint));
         }
         let name = match &d.profile_matches[..] {
@@ -101,9 +104,7 @@ impl Columns {
         );
         let rate = if d.rate.is_empty() { "?" } else { &d.rate };
         line.at(self.rate, &clip(rate, self.marker - self.rate - 1), values);
-        if !d.ready {
-            line.at(self.marker, "锁定", Paint(Amber, Navy));
-        }
+        line.at(self.marker, d.mode_label(), values);
         line
     }
 
@@ -111,7 +112,8 @@ impl Columns {
         let mut line = Line::new("", Paint(White, Teal));
         if let Some(p) = preview {
             line.at(self.role - 1, " 目标 ", FOCUS);
-            let rate = p.fixed_rate().unwrap_or(&d.rate);
+            let target = p.target();
+            let rate = target.rate.unwrap_or(&d.rate);
             let value = |changed| {
                 if changed {
                     Paint(Cyan, Teal)
@@ -133,15 +135,16 @@ impl Columns {
                 ),
                 value(rate != d.rate),
             );
-            if p.fixed_rate().is_none() {
-                line.at(self.marker, "保持", line.base);
+            if target.rate.is_none() && line.text.width() + 6 <= self.marker {
+                line.at(line.text.width() + 1, "保持", line.base);
             }
-        } else if let Some(address) = d.undo.address.as_deref().filter(|_| d.ready) {
+            line.at(self.marker, target.mode, value(target.mode != d.mode));
+        } else if let Some(undo) = d.undo.target().filter(|_| d.ready) {
             line.at(self.role - 1, " 撤销 ", Paint(Navy, Mint));
             line.at(self.name, "按 U", line.base);
-            line.at(self.address, address, line.base);
-            let rate = d.undo.rate.as_deref().unwrap_or("保持");
-            line.at(self.rate, &clip(rate, width - self.rate), line.base);
+            line.at(self.address, undo.address, line.base);
+            line.at(self.rate, undo.rate.unwrap_or("保持"), line.base);
+            line.at(self.marker, undo.mode, line.base);
         } else {
             line.at(self.role - 1, " 目标 ", Paint(Muted, Panel));
             let hint = if d.ready {
@@ -211,7 +214,7 @@ fn device_detail(view: &View, demo: bool, cols: &Columns) -> String {
             text
         }
         None if view.state.devices.is_empty() => "可浏览本地配置，按 R 重新检测".into(),
-        None => "按 Tab 选择主机".into(),
+        None => "按 Tab 选择烧录器主机".into(),
     }
 }
 
@@ -266,17 +269,21 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
     };
 
     space(&mut lines, 3);
-    let title = if cols.name < 16 {
-        format!("主机 {} 台", devices.len())
+    let title = if cols.name >= 21 {
+        format!("烧录器主机  共 {} 台", devices.len())
+    } else if cols.name >= 15 {
+        format!("烧录器主机 {}", devices.len())
     } else {
-        format!("主机  共 {} 台", devices.len())
+        "烧录器主机".into()
     };
-    lines.push(cols.heading(&title, "配置"));
+    let mut heading = cols.heading(&title, "配置");
+    heading.at(cols.marker, "模式", heading.base);
+    lines.push(heading);
     space(&mut lines, 6);
     let start = first(devices.len(), active, slots);
     if devices.is_empty() {
         lines.push(Line::new(
-            "  未检测到可用的 Horco V208 主机",
+            "  未检测到 Horco V208 烧录器主机",
             Paint(Amber, Navy),
         ));
     }
@@ -312,7 +319,7 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
         if i > start && stride == 2 {
             lines.push(Line::default());
         }
-        let current = selected.is_some_and(|d| p.matches(&d.address, &d.rate));
+        let current = selected.is_some_and(|d| d.matches(p));
         lines.push(cols.profile(p, Some(i) == row, current));
     }
     space(&mut lines, 4);

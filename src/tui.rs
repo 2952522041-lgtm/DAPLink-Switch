@@ -75,14 +75,14 @@ impl Screen {
         if update.result.is_none() && update.synced.is_none() && update.state == self.view.state {
             return false;
         }
-        if let Some(result) = &update.result {
-            self.writing = false;
-            if result.is_ok() {
-                self.view.clear_preview();
-            }
-        }
         self.view.update(update.state);
-        self.notice = update.result;
+        self.notice = update.result.map(|result| {
+            self.writing = false;
+            result.map(|(port, outcome)| {
+                self.view.finish_write(port, outcome.replug);
+                outcome.message
+            })
+        });
         if let Some(result) = update.synced {
             self.syncing = false;
             if let Some(page) = &mut self.paste {

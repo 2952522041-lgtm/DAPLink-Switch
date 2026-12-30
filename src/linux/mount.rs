@@ -54,7 +54,7 @@ pub(super) fn hint(sys: &Path, ports: &[Port]) -> String {
         [] => String::new(),
         [one] if disks.len() == 1 => format!("请运行 dap mount。未挂载 {one}"),
         _ => format!(
-            "请用 dap mount --busid 或 --serial 指定主机。未挂载 {}",
+            "请用 dap mount --busid 或 --serial 指定烧录器主机。未挂载 {}",
             missing.join("、")
         ),
     }
@@ -113,8 +113,7 @@ impl Volumes<'_> {
             "挂载盘的 USB 身份已变化。"
         );
         p.verify_marker()?;
-        let cfg = config::parse(&p.bytes()?)?;
-        ensure!(cfg.mode == "master", "配置盘不属于无线主机。");
+        config::parse(&p.bytes()?)?;
         ensure!(!p.readonly, "配置盘为只读。");
         Ok(())
     }
@@ -148,6 +147,7 @@ impl Volumes<'_> {
             return Ok(Outcome {
                 changed: true,
                 message: format!("已卸载 {sn} 的配置盘。"),
+                ..Default::default()
             });
         }
         ensure!(action == Action::Mount, "{sn} 尚未挂载。");
@@ -169,6 +169,7 @@ impl Volumes<'_> {
         Ok(Outcome {
             changed: true,
             message: format!("已将 {sn} 挂载到 {}。", root.display()),
+            ..Default::default()
         })
     }
 

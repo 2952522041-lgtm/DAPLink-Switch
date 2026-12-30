@@ -1,3 +1,4 @@
+use crate::config::{Config, Target};
 use anyhow::{ensure, Context, Result};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, Write};
@@ -154,69 +155,79 @@ fn latest(dir: &Path) -> Result<Option<PathBuf>> {
 
 #[derive(Default, Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Undo {
+    #[serde(rename = "UndoMode")]
+    pub mode: Option<String>,
     #[serde(rename = "UndoAddress")]
     pub address: Option<String>,
     #[serde(rename = "UndoRate")]
     pub rate: Option<String>,
 }
 
+impl Undo {
+    pub fn target(&self) -> Option<Target<'_>> {
+        Some(Target {
+            mode: self.mode.as_deref()?,
+            address: self.address.as_deref()?,
+            rate: self.rate.as_deref(),
+        })
+    }
+}
+
 // The file itself is always an exact copy of CONF.TXT. Its name identifies
 // the connection and the fields owned by this operation.
-pub fn previous(
-    dir: &Path,
-    connection: Option<&str>,
-    current: &crate::config::Config,
-) -> Option<Undo> {
+pub fn previous(dir: &Path, connection: Option<&str>, current: &Config) -> Option<Undo> {
     let connection = connection?;
     let path = latest(dir).ok()??;
     let name = path.file_name()?.to_str()?;
     let before = crate::config::parse(&read(&path, None, 4096).ok()?).ok()?;
-    if before.mode != "master" {
-        return None;
-    }
     let fixed = !name.ends_with("-keep.txt");
     if fixed
         && (!crate::config::known_rate(&before.rate) || !crate::config::known_rate(&current.rate))
     {
         return None;
     }
-    let suffix = record(
-        connection,
-        &before,
-        &current.address,
-        fixed.then_some(&current.rate),
-    );
-    (name.ends_with(&suffix)
-        && (before.address != current.address || fixed && before.rate != current.rate))
-        .then(|| Undo {
-            address: Some(before.address),
-            rate: fixed.then_some(before.rate),
-        })
+    let target = Target {
+        mode: &current.mode,
+        address: &current.address,
+        rate: fixed.then_some(&current.rate),
+    };
+    (name.ends_with(&record(connection, &before, target))
+        && !target.matches(&before.mode, &before.address, &before.rate))
+    .then(|| Undo {
+        mode: Some(before.mode),
+        address: Some(before.address),
+        rate: fixed.then_some(before.rate),
+    })
 }
 
-fn record(
-    connection: &str,
-    old: &crate::config::Config,
-    address: &str,
-    rate: Option<&str>,
-) -> String {
-    let prev = if rate.is_some() { &old.rate } else { "keep" };
+fn record(connection: &str, old: &Config, target: Target<'_>) -> String {
+    // Legacy records always went from master to master.
+    let modes = if old.mode == "master" && target.mode == "master" {
+        String::new()
+    } else {
+        format!("{}-to-{}_", old.mode, target.mode)
+    };
+    let prev = if target.rate.is_some() {
+        &old.rate
+    } else {
+        "keep"
+    };
     format!(
-        "_{connection}_{}-{prev}_to_{address}-{}.txt",
+        "_{connection}_{modes}{}-{prev}_to_{}-{}.txt",
         old.address,
-        rate.unwrap_or("keep")
+        target.address,
+        target.rate.unwrap_or("keep")
     )
 }
 
 pub fn backup(
     dir: &Path,
     connection: Option<&str>,
-    old: &crate::config::Config,
-    address: &str,
-    rate: Option<&str>,
+    old: &Config,
+    target: Target<'_>,
     data: &[u8],
 ) -> Result<PathBuf> {
-    let suffix = record(connection.unwrap_or("unknown"), old, address, rate);
+    let suffix = record(connection.unwrap_or("unknown"), old, target);
     // The session lock serializes writers, even when the wall clock repeats
     // or moves backwards. Preserve a strictly increasing filename prefix.
     let mut stamp = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos())?;

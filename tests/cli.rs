@@ -58,6 +58,9 @@ fn help_matches_each_command() {
     assert_eq!(root.contains("unmount"), cfg!(target_os = "linux"));
     let set = help(&["set", "--help"]);
     assert!(set.contains("<ID>") && set.contains("--expect-rate") && set.contains("--busid"));
+    assert!(set.contains("master") && set.contains("usb") && set.contains("slave"));
+    let tui = help(&["tui", "--help"]);
+    assert!(tui.contains("烧录器主机") && tui.contains("只有一台时自动选中"));
     assert!(help(&["help", "undo"]).contains("--expect"));
     assert!(!help(&["status", "-h"]).contains("--expect"));
     assert!(!help(&["tui", "-h"]).contains("--json"));
@@ -197,6 +200,8 @@ fn set_uses_profile_id_only() {
         let out = cli(&["set", id], 0);
         let d = &out["State"]["Devices"][0];
         assert_eq!(d["Address"], address);
+        assert_eq!(d["Mode"], "master");
+        assert!(!out["Message"].as_str().unwrap().contains("重新插拔"));
         assert!(d.get("ProfileId").is_none());
         assert_eq!(d["ProfileMatches"][0]["Id"], id);
         assert_eq!(d["Rate"], "2M");
@@ -205,6 +210,9 @@ fn set_uses_profile_id_only() {
         if id != "trident" {
             assert_eq!(d["UndoAddress"], "1af12ab4");
             assert_eq!(d["UndoRate"], "2M");
+            assert_eq!(d["UndoMode"], "master");
+        } else {
+            assert!(d["UndoMode"].is_null());
         }
     }
     let state = cli(&["status"], 0);
@@ -217,7 +225,7 @@ fn set_uses_profile_id_only() {
 }
 
 #[test]
-fn same_serial_select_by_bus_and_change_rate_only() {
+fn same_serial_select_by_bus_and_change_mode_and_rate() {
     let run = |args: &[&str], code| demo("--demo-multi", args, code);
     let state = run(&["status"], 0);
     let devices = state["State"]["Devices"].as_array().unwrap();
@@ -225,6 +233,8 @@ fn same_serial_select_by_bus_and_change_rate_only() {
     assert_eq!(devices[0]["Serial"], devices[1]["Serial"]);
     assert_eq!(devices[0]["BusId"], "1-1");
     assert_eq!(devices[1]["BusId"], "1-2");
+    assert_eq!(devices[1]["Mode"], "usb");
+    assert_eq!(devices[1]["Ready"], true);
     assert_eq!(devices[1]["ProfileMatches"], serde_json::json!([]));
     for args in [
         &["set", "central"][..],
@@ -260,6 +270,8 @@ fn same_serial_select_by_bus_and_change_rate_only() {
     assert_eq!(device["ProfileMatches"][0]["Id"], "trident");
     assert_eq!(device["UndoAddress"], device["Address"]);
     assert_eq!(device["UndoRate"], "500K");
+    assert_eq!(device["Mode"], "master");
+    assert_eq!(device["UndoMode"], "usb");
     assert_eq!(device["Rate"], "2M");
 }
 

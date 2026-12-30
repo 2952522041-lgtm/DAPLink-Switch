@@ -2,19 +2,20 @@
 //! preview. Only the latter is a request the user can apply with Enter.
 use crate::{
     engine::{Action, Device, State},
+    files::Port,
     profiles::{self, Profile, ProfileMatch},
     usb::Usb,
 };
 use anyhow::{ensure, Context, Result};
 use crossterm::event::KeyCode;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(super) struct View {
     pub state: State,
     selected: Option<Usb>,
-    seen_devices: bool,
     previews: HashMap<Usb, Profile>,
+    pending_replug: HashSet<Usb>,
     browsing: Option<ProfileMatch>,
 }
 
@@ -31,9 +32,14 @@ impl View {
         };
         self.previews.retain(|usb, profile| {
             same_connection(usb).is_some_and(|(old, new)| {
-                old.ready == new.ready && old.address == new.address && old.rate == new.rate
+                old.ready == new.ready
+                    && old.mode == new.mode
+                    && old.address == new.address
+                    && old.rate == new.rate
             }) && state.profiles.contains(profile)
         });
+        self.pending_replug
+            .retain(|usb| same_connection(usb).is_some());
         if self
             .selected
             .as_ref()
@@ -41,18 +47,33 @@ impl View {
         {
             self.selected = None;
         }
-        // Only the first non-empty scan may choose a device on the user's behalf.
-        if !self.seen_devices && state.devices.len() == 1 {
-            self.selected = Some(state.devices[0].usb.clone());
+        if self.selected.is_none() {
+            if let [only] = state.devices.as_slice() {
+                // Automatic selection must never arm Enter with an old preview.
+                self.previews.remove(&only.usb);
+                self.selected = Some(only.usb.clone());
+            }
         }
-        self.seen_devices |= !state.devices.is_empty();
         self.state = state;
     }
 
-    pub fn clear_preview(&mut self) {
-        if let Some(usb) = &self.selected {
-            self.previews.remove(usb);
+    pub fn finish_write(&mut self, port: Port, replug: bool) {
+        if self
+            .state
+            .device(Some(&port.usb))
+            .is_some_and(|d| d.port == port)
+        {
+            self.previews.remove(&port.usb);
+            if replug {
+                self.pending_replug.insert(port.usb);
+            }
         }
+    }
+
+    pub fn needs_replug(&self) -> bool {
+        self.selected
+            .as_ref()
+            .is_some_and(|usb| self.pending_replug.contains(usb))
     }
 
     pub fn row(&self) -> Option<usize> {
@@ -61,7 +82,7 @@ impl View {
             if let Some(preview) = self.previews.get(&d.usb) {
                 return profiles.iter().position(|p| p == preview);
             }
-            profiles.iter().position(|p| p.matches(&d.address, &d.rate))
+            profiles.iter().position(|p| d.matches(p))
         } else {
             self.browsing
                 .as_ref()
@@ -107,7 +128,11 @@ impl View {
     }
 
     pub fn action(&self, undo: bool) -> Result<(Device, Action)> {
-        let d = self.device().context("请先连接设备并按 Tab 选择主机。")?;
+        let d = self.device().context(if self.state.devices.is_empty() {
+            "请先连接设备并检查配置盘。"
+        } else {
+            "请按 Tab 选择烧录器主机。"
+        })?;
         ensure!(d.ready, "{}", d.issue);
         let action = if undo {
             ensure!(d.undo.address.is_some(), "本次连接没有匹配的撤销记录。");

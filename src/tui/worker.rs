@@ -1,7 +1,8 @@
 //! All USB I/O, including automatic refresh and post-write readback, happens
 //! on the same worker. Commands carry the exact device and profile shown.
 use crate::{
-    engine::{Action, Device, Engine, State},
+    engine::{Action, Device, Engine, Outcome, State},
+    files::Port,
     profiles::{sync, Store, Subscription},
     usb::Filter,
 };
@@ -20,7 +21,7 @@ pub(super) enum Request {
 
 pub(super) struct Update {
     pub state: State,
-    pub result: Option<Result<String>>,
+    pub result: Option<Result<(Port, Outcome)>>,
     pub synced: Option<Result<sync::Report>>,
 }
 
@@ -44,8 +45,9 @@ pub(super) fn change(
     engine: &Engine,
     filter: &Filter,
     (device, action): (Device, Action),
-) -> Result<String> {
-    Ok(engine.switch(filter, &device, action)?.message)
+) -> Result<(Port, Outcome)> {
+    let outcome = engine.switch(filter, &device, action)?;
+    Ok((device.port, outcome))
 }
 
 pub(super) fn run(

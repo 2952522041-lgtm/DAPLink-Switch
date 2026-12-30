@@ -70,7 +70,8 @@ fn switch_backup_preserve_and_undo() -> Result<()> {
     assert!(!e.switch(&Filter::default(), d, set("trident"))?.changed);
     assert!(!e.home.join("backups").exists());
     let out = e.switch(&Filter::default(), d, set("central"))?;
-    assert!(out.changed && out.message.contains("手动重新插拔"));
+    assert!(out.changed && out.replug);
+    assert!(REPLUG.contains("手动重新插拔") && REPLUG.contains("才会生效"));
     let dir = e.backups(&d.usb)?;
     let path = fs::read_dir(&dir)?.next().unwrap()?.path();
     assert_eq!(fs::read(path)?, orig);
@@ -145,6 +146,8 @@ fn keep_undo_does_not_overwrite_rate() -> Result<()> {
     };
     let path = Store::new(&e.home).local;
     fs::write(path, custom("keep", "12345678"))?;
+    let file = h.ports[0].path();
+    fs::write(&file, fs::read_to_string(&file)?.replace("master", "usb"))?;
     let mut state = e.state()?;
     let d = &state.devices[0];
     e.switch(
@@ -158,9 +161,12 @@ fn keep_undo_does_not_overwrite_rate() -> Result<()> {
         String::from_utf8(d.port.bytes()?)?.replace("2M", "1M"),
     )?;
     let changed = e.state()?.devices.remove(0);
+    assert_eq!(changed.mode, "master");
+    assert_eq!(changed.undo.mode.as_deref(), Some("usb"));
     assert!(changed.undo.rate.is_none());
     e.switch(&Filter::default(), &changed, Action::Undo)?;
     let after = e.state()?.devices.remove(0);
+    assert_eq!(after.mode, "usb");
     assert_eq!(after.rate, "1M");
     assert_eq!(after.address, d.address);
     Ok(())
@@ -217,7 +223,63 @@ fn disconnect_after_backup_blocks_write() -> Result<()> {
 }
 
 #[test]
-fn deny_duplicate_slave_wired_readonly_invalid_marker() -> Result<()> {
+fn mode_only_writes_are_matched_and_undoable_on_the_same_connection() -> Result<()> {
+    for mode in ["usb", "slave"] {
+        let (tmp, h) = setup()?;
+        let e = Engine {
+            home: tmp.path().join("state"),
+            host: &h,
+        };
+        let file = h.ports[0].path();
+        let original = fs::read_to_string(&file)?.replace("master", mode);
+        fs::write(&file, &original)?;
+        let d = e.state()?.devices.remove(0);
+        assert!(d.ready && d.profile_matches.is_empty());
+        assert_eq!(d.mode, mode);
+
+        let filter = Filter::default();
+        assert!(e.switch(&filter, &d, set("trident"))?.changed);
+        let applied = e.state()?.devices.remove(0);
+        assert_eq!(applied.mode, "master");
+        assert_eq!(applied.profile_matches[0].id, "trident");
+        assert_eq!(serde_json::to_value(&applied)?["UndoMode"], mode);
+        assert!(!e.switch(&filter, &applied, set("trident"))?.changed);
+        assert!(e.switch(&filter, &applied, Action::Undo)?.changed);
+        assert_eq!(fs::read_to_string(&file)?, original);
+        let restored = e.state()?.devices.remove(0);
+        assert_eq!(serde_json::to_value(&restored)?["UndoMode"], "master");
+        assert!(e.switch(&filter, &restored, Action::Undo)?.changed);
+        assert_eq!(e.state()?.devices[0].mode, "master");
+    }
+    Ok(())
+}
+
+#[test]
+fn external_mode_change_invalidates_pending_writes_and_undo() -> Result<()> {
+    let (tmp, h) = setup()?;
+    let e = Engine {
+        home: tmp.path().join("state"),
+        host: &h,
+    };
+    let file = h.ports[0].path();
+    let initial = fs::read_to_string(&file)?;
+    fs::write(&file, initial.replace("master", "slave"))?;
+    let slave = e.state()?.devices.remove(0);
+    let filter = Filter::default();
+    fs::write(&file, &initial)?;
+    assert!(e.switch(&filter, &slave, set("central")).is_err());
+    assert!(!e.home.join("backups").exists());
+    fs::write(&file, initial.replace("master", "slave"))?;
+    assert!(e.switch(&filter, &slave, set("central"))?.changed);
+    let applied = e.state()?.devices.remove(0);
+    fs::write(&file, fs::read_to_string(&file)?.replace("master", "usb"))?;
+    assert!(e.state()?.devices[0].undo.address.is_none());
+    assert!(e.switch(&filter, &applied, Action::Undo).is_err());
+    Ok(())
+}
+
+#[test]
+fn deny_duplicate_readonly_invalid_mode_or_marker() -> Result<()> {
     let (tmp, mut h) = setup()?;
     let home = tmp.path().join("store");
     let f = h.ports[0].path();
@@ -244,10 +306,11 @@ fn deny_duplicate_slave_wired_readonly_invalid_marker() -> Result<()> {
     h.ports[0].readonly = false;
     let orig = fs::read(&f)?;
     let e = Engine { home, host: &h };
-    for mode in ["slave", "usb", "bad"] {
-        let data = format!("[base]\naddr=12345678\nmode={mode}\n");
+    for mode in ["bad", ""] {
+        let data = format!("[base]\naddr=12345678\nmode={mode}\n[advance]\nrate=2M\n");
         fs::write(&f, &data)?;
         let d = e.state()?.devices.remove(0);
+        assert!(!d.ready);
         assert!(e.switch(&Filter::default(), &d, set("central")).is_err());
         assert_eq!(fs::read(&f)?, data.as_bytes());
     }

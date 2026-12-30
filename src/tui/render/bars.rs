@@ -2,7 +2,11 @@ use super::{
     line::{clip, wrap, Ink, Ink::*, Line, Paint, BAR, FOCUS},
     Screen,
 };
-use crate::{config, engine::Device, profiles::Profile};
+use crate::{
+    config,
+    engine::{Device, REPLUG},
+    profiles::Profile,
+};
 use unicode_width::UnicodeWidthStr;
 
 pub(super) fn banner(screen: &Screen, label: &str, width: usize) -> Line {
@@ -60,10 +64,7 @@ pub(super) fn next_key(screen: &Screen) -> &'static str {
         };
     };
     if let Some(p) = v.preview() {
-        if d.ready
-            && !p.matches(&d.address, &d.rate)
-            && (p.fixed_rate().is_none() || config::known_rate(&d.rate))
-        {
+        if d.ready && !d.matches(p) && (p.fixed_rate().is_none() || config::known_rate(&d.rate)) {
             return "Enter";
         }
     } else if d.ready && d.undo.address.is_some() {
@@ -80,7 +81,15 @@ pub(super) fn shortcuts(screen: &Screen, width: usize) -> Vec<Line> {
         ("↑↓", "选择", !screen.view.state.profiles.is_empty()),
         ("Enter", "应用", hot == "Enter"),
         ("U", "撤销", undo),
-        ("Tab", "换主机", !screen.view.state.devices.is_empty()),
+        (
+            "Tab",
+            if width >= 72 {
+                "切换烧录器主机"
+            } else {
+                "换台"
+            },
+            screen.view.state.devices.len() > 1,
+        ),
     ];
     if !screen.demo {
         keys.push(("S", "同步", !screen.syncing));
@@ -127,9 +136,19 @@ pub(super) fn shortcuts(screen: &Screen, width: usize) -> Vec<Line> {
         .collect()
 }
 
-fn change(d: &Device, p: &Profile) -> &'static str {
+fn change(d: &Device, p: &Profile) -> String {
     let address = d.address != p.address;
     let rate = p.fixed_rate().is_some_and(|r| r != d.rate);
+    let mode = p.target().mode;
+    if mode != d.mode {
+        let detail = match (address, rate) {
+            (true, true) => "地址和速率都将变化",
+            (true, false) => "地址变化，保持原速率",
+            (false, true) => "速率变化，地址不变",
+            (false, false) => "地址和速率不变",
+        };
+        return format!("模式 {} → {mode}，{detail}。", d.mode);
+    }
     match (address, rate) {
         (true, true) => "地址和速率都将变化。",
         (true, false) if p.fixed_rate().is_none() => "地址变化，保持原速率。",
@@ -137,6 +156,7 @@ fn change(d: &Device, p: &Profile) -> &'static str {
         (false, true) => "仅速率变化。",
         (false, false) => "当前配置已匹配，无需写入。",
     }
+    .into()
 }
 
 fn status(screen: &Screen, compact: bool) -> (&'static str, Ink, String) {
@@ -174,10 +194,10 @@ fn status(screen: &Screen, compact: bool) -> (&'static str, Ink, String) {
             (
                 "浏览",
                 Amber,
-                "请检查 USB 连接和配置盘，连接主机后可应用。".into(),
+                "请检查 USB 连接和配置盘，连接烧录器主机后可应用。".into(),
             )
         } else {
-            ("浏览", Cyan, "选定主机后，用 ↑↓ 预览切换。".into())
+            ("浏览", Cyan, "选定烧录器主机后，用 ↑↓ 预览切换。".into())
         };
     };
     let hint = if screen.demo && compact {
@@ -185,7 +205,7 @@ fn status(screen: &Screen, compact: bool) -> (&'static str, Ink, String) {
     } else if screen.demo {
         "模拟设备，不会访问 USB。"
     } else {
-        "请先停止调试。写入后请手动重新插拔主机。"
+        "写入前请停止调试、烧录和串口通信。"
     };
     if let Some(p) = v.preview() {
         if p.fixed_rate().is_some() && !config::known_rate(&d.rate) {
@@ -198,8 +218,9 @@ fn status(screen: &Screen, compact: bool) -> (&'static str, Ink, String) {
 }
 
 pub(super) fn messages(screen: &Screen, width: usize, limit: usize) -> Vec<Line> {
+    let replug = !screen.writing && screen.view.needs_replug();
     let (label, color, msg) = status(screen, width < 54);
-    wrap(&msg, width - 8, limit)
+    let mut lines: Vec<_> = wrap(&msg, width - 8, limit - usize::from(replug))
         .iter()
         .enumerate()
         .map(|(i, text)| {
@@ -210,5 +231,15 @@ pub(super) fn messages(screen: &Screen, width: usize, limit: usize) -> Vec<Line>
             line.at(7, text, BAR);
             line
         })
-        .collect()
+        .collect();
+    if replug {
+        let important = "【重要】";
+        let prefix = if important.width() + REPLUG.width() <= width {
+            important
+        } else {
+            ""
+        };
+        lines.push(Line::new(&format!("{prefix}{REPLUG}"), Paint(Navy, Amber)));
+    }
+    lines
 }
