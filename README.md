@@ -11,7 +11,7 @@
 ## 安装
 
 > [!NOTE]
-> 本文适用于 v3.0.0。安装后运行 `dap --version` 核对版本。WSL 2 使用 Linux 版，先[转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)。各平台共用同一种 [TOML 配置格式](docs/reference.md#自定义-profile)。
+> 本文适用于 v3.0.1。安装后运行 `dap --version` 核对版本。WSL 2 使用 Linux 版，先[转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)。各平台共用同一种 [TOML 配置格式](docs/reference.md#自定义-profile)。
 
 ### 方法一
 
@@ -22,7 +22,7 @@
 也可以用 Cargo 安装。
 
 ```sh
-cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v3.0.0 --locked --config net.git-fetch-with-cli=true
+cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v3.0.1 --locked --config net.git-fetch-with-cli=true
 ```
 
 ### 方法三
