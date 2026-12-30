@@ -1,7 +1,7 @@
 use crate::{
     config,
     files::{self, Port, Undo},
-    profiles::{self, Profile},
+    profiles::{self, Profile, ProfileMatch, Store},
     usb::{Filter, Usb},
 };
 use anyhow::{ensure, Context, Result};
@@ -19,7 +19,7 @@ pub struct Device {
     pub usb: Usb,
     pub drive: String,
     pub mode: String,
-    pub profile_id: Option<String>,
+    pub profile_matches: Vec<ProfileMatch>,
     pub address: String,
     pub rate: String,
     pub ready: bool,
@@ -44,6 +44,7 @@ impl Device {
 #[serde(rename_all = "PascalCase")]
 pub struct State {
     pub profiles: Vec<Profile>,
+    pub synced_at: Option<String>,
     pub devices: Vec<Device>,
     pub warning: String,
 }
@@ -86,6 +87,7 @@ impl Outcome {
 
 pub enum Action {
     Set(Profile),
+    SetById(Profile, String),
     Undo,
 }
 
@@ -127,6 +129,10 @@ impl Host for Demo {
 }
 impl Demo {
     pub fn create(root: &Path) -> Result<Self> {
+        files::save(
+            &Store::new(&root.join("state")).shared,
+            profiles::DEMO.as_bytes(),
+        )?;
         Ok(Self(Self::volume(root.join("Horco V208"), "2M")?, None))
     }
     pub fn multiple(root: &Path) -> Result<Self> {
@@ -153,15 +159,16 @@ impl Engine<'_> {
     }
 
     pub fn local_state(&self) -> State {
-        let mut warning = String::new();
-        let profiles = profiles::load(&self.home).unwrap_or_else(|e| {
-            warning = format!("配置错误，已暂停应用 profile。{e:#} ");
-            Vec::new()
-        });
-        State {
-            profiles,
-            warning,
-            devices: Vec::new(),
+        match Store::new(&self.home).load() {
+            Ok(catalog) => State {
+                profiles: catalog.profiles,
+                synced_at: catalog.synced_at,
+                ..State::default()
+            },
+            Err(e) => State {
+                warning: format!("配置错误，已暂停应用 profile。{e:#} "),
+                ..State::default()
+            },
         }
     }
 
@@ -193,8 +200,12 @@ impl Engine<'_> {
                 d.mode.clone_from(&cfg.mode);
                 d.address.clone_from(&cfg.address);
                 d.rate.clone_from(&cfg.rate);
-                d.profile_id =
-                    profiles::current(&state.profiles, &d.address, &d.rate).map(|p| p.id.clone());
+                d.profile_matches = state
+                    .profiles
+                    .iter()
+                    .filter(|p| p.matches(&d.address, &d.rate))
+                    .map(Profile::key)
+                    .collect();
                 let dir = self.backups(&p.usb)?;
                 ensure!(
                     ports.iter().filter(|x| x.usb == p.usb).count() == 1,
@@ -267,12 +278,14 @@ impl Engine<'_> {
                 );
                 (address, d.undo.rate.as_deref())
             }
-            Action::Set(profile) => {
-                let profiles = profiles::load(&self.home)?;
-                ensure!(
-                    profiles::choose(&profiles, &profile.id)? == profile,
-                    "profile 已变化，请刷新后再试。"
-                );
+            Action::Set(profile) | Action::SetById(profile, _) => {
+                let profiles = Store::new(&self.home).load()?.profiles;
+                let valid = if let Action::SetById(_, selector) = &action {
+                    profiles::choose(&profiles, selector)? == profile
+                } else {
+                    profiles.contains(profile)
+                };
+                ensure!(valid, "profile 已变化，请刷新后再试。");
                 (profile.address.as_str(), profile.fixed_rate())
             }
         };

@@ -1,4 +1,5 @@
 mod args;
+mod settings;
 
 use crate::{
     engine::{Action, Demo, Engine, Host, Outcome, State},
@@ -77,19 +78,8 @@ impl Options {
             Command::Version => {
                 unreachable!("version is printed before opening the device backend")
             }
-            Command::Config(_) => {
-                let (path, created) = profiles::init(&e.home)?;
-                if self.json {
-                    println!(
-                        "{}",
-                        serde_json::json!({"Ok":true,"Changed":created,"Path":path,
-                        "RadioVerified":false,"State":null})
-                    );
-                } else {
-                    println!("{}", path.display());
-                }
-                Ok(0)
-            }
+            Command::Config(_) => self.config(&e.home),
+            Command::Sync(args) => self.sync(&e.home, args),
             Command::Tui(target) => crate::tui::run(e.home, host, &target.filter),
             #[cfg(target_os = "linux")]
             Command::Mount(ref m) | Command::Unmount(ref m) => {
@@ -117,6 +107,17 @@ impl Options {
     fn write(&self, e: &Engine, args: args::WriteArgs, id: Option<String>) -> Result<u8> {
         let filter = &args.query.filter;
         let state = e.query(filter)?;
+        let action = if let Some(id) = id {
+            ensure!(
+                !state.profiles.is_empty(),
+                "{} {}",
+                profiles::EMPTY,
+                state.warning
+            );
+            Action::SetById(profiles::choose(&state.profiles, &id)?.clone(), id)
+        } else {
+            Action::Undo
+        };
         let d = match state.devices.as_slice() {
             [] => anyhow::bail!(
                 "未检测到 Horco V208 主机，请检查 USB 和配置盘。{}",
@@ -144,12 +145,6 @@ impl Options {
                 rate
             );
         }
-        let action = if let Some(id) = id {
-            ensure!(!state.profiles.is_empty(), "{}", state.warning);
-            Action::Set(profiles::choose(&state.profiles, &id)?.clone())
-        } else {
-            Action::Undo
-        };
         let mut reply = e.switch(filter, d, action)?;
         let updated = if self.json {
             match e.query(filter) {
@@ -181,9 +176,17 @@ fn show(e: &Engine, state: &State) {
         println!("  {WARNING}暂未发现 Horco V208。请检查主机和配置盘。{WARNING:#}");
     }
     for (i, d) in state.devices.iter().enumerate() {
-        let (id, style) = match &d.profile_id {
-            Some(id) => (id.as_str(), SUCCESS),
-            None => ("未匹配", WARNING),
+        let (id, style) = if d.profile_matches.is_empty() {
+            ("未匹配".to_owned(), WARNING)
+        } else {
+            (
+                d.profile_matches
+                    .iter()
+                    .map(|m| format!("{}/{} #{}", m.source.namespace(), m.id, m.index))
+                    .collect::<Vec<_>>()
+                    .join("、"),
+                SUCCESS,
+            )
         };
         let bus = if d.usb.bus_id.is_empty() {
             "?"
@@ -215,22 +218,21 @@ fn show(e: &Engine, state: &State) {
     if !state.warning.is_empty() {
         println!("  {WARNING}{}{WARNING:#}", clean(&state.warning));
     }
-    if !state.profiles.is_empty() {
+    if state.profiles.is_empty() {
+        println!("  {}", profiles::EMPTY);
+    } else {
         // IDs are ASCII. Pad the text before adding any terminal styling.
         let heading = "Profile ID";
         let width = state
             .profiles
             .iter()
-            .map(|p| p.id.len())
+            .map(|p| p.qualified_id().len())
             .max()
             .unwrap_or_default()
             .max(heading.len());
-        println!("\n  {HEADING}{heading:width$}  无线地址  速率  名称与说明{HEADING:#}");
+        println!("\n  {HEADING}{heading:width$}  序号  无线地址  速率  名称与说明{HEADING:#}");
         for p in &state.profiles {
-            let current = state
-                .devices
-                .iter()
-                .any(|d| d.profile_id.as_ref() == Some(&p.id));
+            let current = state.devices.iter().any(|d| p.matches(&d.address, &d.rate));
             let style = if current { SUCCESS } else { ACCENT };
             let rate = p.fixed_rate().unwrap_or("keep");
             let description = if p.description.is_empty() {
@@ -239,8 +241,12 @@ fn show(e: &Engine, state: &State) {
                 format!("  ·  {}", p.description)
             };
             println!(
-                "  {style}{:width$}{style:#}  {}  {rate:<4}  {}{description}",
-                p.id, p.address, p.name
+                "  {style}{:width$}{style:#}  {:>4}  {}  {rate:<4}  {}{description}{}",
+                p.qualified_id(),
+                p.index,
+                p.address,
+                p.name,
+                if current { "  当前" } else { "" }
             );
         }
     }

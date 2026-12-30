@@ -1,20 +1,53 @@
-use crate::{config, files};
-use anyhow::{ensure, Context, Result};
+//! A profile's position identifies a row within a snapshot. IDs are user-facing selectors.
+mod storage;
+pub mod sync;
+
+use crate::config;
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+pub use storage::Store;
 
-const TEMPLATE: &str = r#"# 自定义 profile。每项使用一段 [[profiles]]，复制下方示例并取消注释。
-# 内置 trident、central、tele 只读，均为 2M。
-# rate 可用 2M、1M、500K、125K 或 keep（保留设备当前速率）。
-# 修改后重新运行 dap status，或在界面中刷新。
+pub const EMPTY: &str = "暂无 profile。请运行 dap sync 或编辑 profiles/local.toml。";
+pub const DEMO: &str = include_str!("profiles/demo.toml");
+const MAX_BYTES: usize = 65536;
 
-# [[profiles]]
-# id = "bench"
-# name = "调试台"
-# description = "实验室备用板"
-# address = "0123abcd"
-# rate = "keep"
-"#;
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    #[default]
+    Local,
+    Shared,
+}
+
+impl Source {
+    pub fn namespace(self) -> &'static str {
+        match self {
+            Self::Shared => "shared",
+            Self::Local => "local",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Shared => "共享",
+            Self::Local => "本地",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct ProfileMatch {
+    pub source: Source,
+    pub id: String,
+    pub index: usize,
+}
+
+impl ProfileMatch {
+    pub fn identifies(&self, p: &Profile) -> bool {
+        self.source == p.source && self.index == p.index && self.id == p.id
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all(serialize = "PascalCase"), deny_unknown_fields)]
@@ -26,69 +59,54 @@ pub struct Profile {
     pub address: String,
     pub rate: String,
     #[serde(skip_deserializing)]
-    pub built_in: bool,
+    pub source: Source,
+    #[serde(skip_deserializing)]
+    pub index: usize,
 }
 
 impl Profile {
     pub fn fixed_rate(&self) -> Option<&str> {
         (self.rate != "keep").then_some(&self.rate)
     }
-}
 
-pub fn defaults() -> Vec<Profile> {
-    [
-        ("Trident", "1af12ab4"),
-        ("Central", "375f0497"),
-        ("Tele", "1af12ab7"),
-    ]
-    .into_iter()
-    .map(|(name, address)| Profile {
-        id: name.to_ascii_lowercase(),
-        name: name.into(),
-        description: String::new(),
-        address: address.into(),
-        rate: "2M".into(),
-        built_in: true,
-    })
-    .collect()
-}
-
-pub fn init(home: &Path) -> Result<(PathBuf, bool)> {
-    let path = home.join("config.toml");
-    let create = !path.try_exists()?;
-    if create {
-        files::save(&path, TEMPLATE.as_bytes())?;
+    pub fn key(&self) -> ProfileMatch {
+        ProfileMatch {
+            source: self.source,
+            id: self.id.clone(),
+            index: self.index,
+        }
     }
-    Ok((path, create))
+
+    pub fn qualified_id(&self) -> String {
+        format!("{}/{}", self.source.namespace(), self.id)
+    }
+
+    pub fn matches(&self, address: &str, rate: &str) -> bool {
+        self.address == address && self.fixed_rate().is_none_or(|r| r == rate)
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Settings {
+struct List {
     #[serde(default)]
     profiles: Vec<toml::Table>,
 }
 
-pub fn load(home: &Path) -> Result<Vec<Profile>> {
-    let path = home.join("config.toml");
-    if !path.try_exists()? {
-        return Ok(defaults());
-    }
-    let raw = files::read(&path, None, 65536)?;
-    parse(&raw).with_context(|| format!("请检查 {}", path.display()))
-}
-
-fn parse(raw: &[u8]) -> Result<Vec<Profile>> {
-    let settings: Settings = toml::from_slice(raw)?;
-    let mut all = defaults();
+pub(crate) fn parse(raw: &[u8], source: Source) -> Result<Vec<Profile>> {
+    ensure!(raw.len() <= MAX_BYTES, "profile 文件超过 64 KiB。");
+    let list: List = toml::from_slice(raw)?;
     ensure!(
-        all.len() + settings.profiles.len() <= 100,
-        "含内置项最多保存 100 个 profile。"
+        list.profiles.len() <= 100,
+        "每个文件最多保存 100 个 profile。"
     );
-    for (i, table) in settings.profiles.into_iter().enumerate() {
+    let mut all = Vec::with_capacity(list.profiles.len());
+    for (i, table) in list.profiles.into_iter().enumerate() {
         let mut p: Profile = table
             .try_into()
-            .with_context(|| format!("第 {} 个自定义 profile 格式有误", i + 1))?;
+            .with_context(|| format!("第 {} 个 profile 格式有误", i + 1))?;
+        p.source = source;
+        p.index = i + 1;
         p.id.make_ascii_lowercase();
         ensure!(
             (1..=32).contains(&p.id.len())
@@ -97,7 +115,7 @@ fn parse(raw: &[u8]) -> Result<Vec<Profile>> {
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')),
             "第 {} 个 profile 的 ID 需用英文字母开头，限 1–32 位字母、数字、短横线和下划线。",
-            i + 1
+            p.index
         );
         ensure!(
             !p.name.trim().is_empty()
@@ -116,35 +134,43 @@ fn parse(raw: &[u8]) -> Result<Vec<Profile>> {
             "{} 的 rate 仅支持 2M、1M、500K、125K 或 keep。",
             p.id
         );
-        ensure!(
-            !all.iter().any(|old| old.id == p.id),
-            "profile ID {} 重复。",
-            p.id
-        );
-        ensure!(
-            !all.iter()
-                .any(|old| old.address == p.address && old.rate == p.rate),
-            "地址 {} 和速率 {} 的组合重复。",
-            p.address,
-            p.rate
-        );
         all.push(p);
     }
     Ok(all)
 }
 
-pub fn choose<'a>(profiles: &'a [Profile], id: &str) -> Result<&'a Profile> {
-    profiles
+pub fn choose<'a>(profiles: &'a [Profile], selector: &str) -> Result<&'a Profile> {
+    let (source, id) = match selector.split_once('/') {
+        Some((ns, id)) if ns.eq_ignore_ascii_case("local") => (Some(Source::Local), id),
+        Some((ns, id)) if ns.eq_ignore_ascii_case("shared") => (Some(Source::Shared), id),
+        Some(_) => bail!("来源应为 local/ 或 shared/。"),
+        None => (None, selector),
+    };
+    let candidates: Vec<_> = profiles
         .iter()
-        .find(|p| p.id.eq_ignore_ascii_case(id))
-        .context("找不到指定的 profile ID，请用 dap list 查看。")
-}
-
-pub fn current<'a>(profiles: &'a [Profile], address: &str, rate: &str) -> Option<&'a Profile> {
-    let mut same = profiles.iter().filter(|p| p.address == address);
-    same.clone()
-        .find(|p| p.fixed_rate() == Some(rate))
-        .or_else(|| same.find(|p| p.fixed_rate().is_none()))
+        .filter(|p| source.is_none_or(|s| p.source == s) && p.id.eq_ignore_ascii_case(id))
+        .collect();
+    match &candidates[..] {
+        [] => bail!("找不到指定的 profile ID，请用 dap list 查看。"),
+        [only] => Ok(only),
+        _ => {
+            let labels = candidates
+                .iter()
+                .map(|p| {
+                    format!(
+                        "{} 第 {} 项（{} {} {}）",
+                        p.qualified_id(),
+                        p.index,
+                        p.name,
+                        p.address,
+                        p.rate
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("、");
+            bail!("profile ID 匹配多条记录，已取消。请用 local/ 或 shared/ 限定来源，仍重名时在 TUI 逐行选择。候选项为 {labels}。")
+        }
+    }
 }
 
 #[cfg(test)]
@@ -156,45 +182,53 @@ name="调试台"
 address="1AF12AB4"
 rate="keep"
 "#;
+
     #[test]
-    fn exact_matches_override_keep_and_only_ids_select() {
-        let raw = format!(
-            "{}{}",
-            ENTRY,
-            ENTRY.replace("bench", "slow").replace("keep", "500K")
-        );
-        let all = parse(raw.as_bytes()).unwrap();
-        for (rate, id) in [
-            ("2M", "trident"),
-            ("500K", "slow"),
-            ("unknown", "bench"),
-            ("", "bench"),
-        ] {
-            assert_eq!(current(&all, "1af12ab4", rate).unwrap().id, id);
+    fn preserve_duplicates_and_return_every_match() -> Result<()> {
+        let fixed = ENTRY.replace("keep", "500K");
+        let mut all = parse(fixed.as_bytes(), Source::Shared)?;
+        all.extend(parse(
+            format!("{fixed}{ENTRY}{ENTRY}").as_bytes(),
+            Source::Local,
+        )?);
+        assert_eq!(all.len(), 4);
+        for (rate, n) in [("2M", 2), ("500K", 4), ("unknown", 2), ("", 2)] {
+            assert_eq!(
+                all.iter().filter(|p| p.matches("1af12ab4", rate)).count(),
+                n
+            );
         }
-        assert!(current(&all, "00000000", "2M").is_none());
-        for arg in ["1", "调试台", "1af12ab4"] {
+        assert!(all.iter().all(|p| !p.matches("00000000", "2M")));
+        assert_eq!(choose(&all, "shared/Bench")?, &all[0]);
+        assert!(choose(&all, "local/bench")
+            .unwrap_err()
+            .to_string()
+            .contains("第 3 项"));
+        assert!(choose(&all, "Bench").is_err());
+        assert_eq!(choose(&all[..1], "Bench")?, &all[0]);
+        assert_ne!(all[2].key(), all[3].key());
+        for arg in ["1", "调试台", "1af12ab4", "other/bench", "shared/bench/1"] {
             assert!(choose(&all, arg).is_err());
         }
-        assert_eq!(choose(&all, "Bench").unwrap().description, "");
-        assert_eq!(parse(TEMPLATE.as_bytes()).unwrap(), defaults());
+        Ok(())
     }
+
     #[test]
     fn invalid_profile_stops_loading_the_whole_list() {
         for bad in [
-            ENTRY.replace("bench", "CENTRAL"),
-            ENTRY.replace("keep", "2M"),
             ENTRY.replace("keep", "3M"),
             ENTRY.replace("bench", "../test"),
             ENTRY.replace("1AF12AB4", "123"),
             ENTRY.replace("name", "typo"),
+            format!("{ENTRY}source = \"shared\""),
+            format!("{ENTRY}index = 1"),
             format!("{ENTRY}built_in = true"),
-            format!("{ENTRY}description = \"a\\nb\""),
-            format!("{ENTRY}{ENTRY}"),
+            ENTRY.replace("调试台", "a\\nb"),
+            ENTRY.repeat(101),
             "profile = []".into(),
             "profiles = [[1]]".into(),
         ] {
-            assert!(parse(bad.as_bytes()).is_err(), "{bad}");
+            assert!(parse(bad.as_bytes(), Source::Local).is_err(), "{bad}");
         }
     }
 }

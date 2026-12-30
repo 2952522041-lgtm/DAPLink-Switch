@@ -46,7 +46,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Build and test the static Linux CLI
+        env:
+          TARGET_CC: musl-gcc
         run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-tools
           rustup target add "$TARGET"
           cargo test --locked --target "$TARGET"
           cargo build --release --locked --target "$TARGET"

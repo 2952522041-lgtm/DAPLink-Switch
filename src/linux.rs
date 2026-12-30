@@ -204,7 +204,7 @@ mod tests {
         }
         let h = Fake(&m, &sys);
         let e = Engine {
-            home: tmp.path().join("local"),
+            home: tmp.path().join("state"),
             host: &h,
         };
         let state = e.state()?;

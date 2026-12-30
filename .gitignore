@@ -8,6 +8,8 @@
 /CONF.TXT
 /README.TXT
 /config.toml
+/config.toml.bak
+/profiles/
 /backups/
 *.lock.tmp
 .env

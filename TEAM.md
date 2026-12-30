@@ -10,8 +10,10 @@ cd DAPLink-Switch
 若安装后仍运行旧版，用 PowerShell 的 `Get-Command dap -All` 或其他终端的 `type -a dap` 检查命令来源。
 
 - `main` 用于日常开发。团队安装按版本标签固定。WSL 2 使用 Linux 版，用 `dap config` 定位[自定义 profile](docs/reference.md#自定义-profile)。
-- 三个内置 profile 由团队维护，速率统一为 `2M`。请勿提交真实设备配置、备份、个人路径或预编译程序。
+- 团队维护[公开 Issue #1](https://github.com/trident-rm/DAPLink-Switch/issues/1) 正文中唯一的 TOML 清单。请勿提交真实设备配置、备份、个人路径或预编译程序。
 - 仓库只包含 Rust 工具、文档和测试。旧版应用、VS Code 扩展、硬件设计和探针固件单独维护。
+
+配置迁移、命令行变更和验收场景见 [Profile 共享与同步设计](docs/profile-sync.md)。运行 `dap sync --dry-run` 可以检查已发布的 Issue 内容，不修改缓存。
 
 ## 构建与审查
 
@@ -52,6 +54,7 @@ Linux 挂载测试使用临时的 sysfs、挂载表和模拟命令，不会调�
 | --- | --- |
 | `src/config.rs`、`src/files.rs` | 字节级解析、文件访问、锁和备份 |
 | `src/engine.rs`、`src/profiles.rs` | TOML 校验、profile 匹配、应用和撤销 |
+| `src/profiles/` | 本地配置迁移、共享清单获取、缓存与回滚、离线演示数据 |
 | `src/usb.rs` | USB 身份、设备筛选和备份目录命名 |
 | `src/windows.rs` | Windows 配置盘与 USB 主机识别、写入互斥 |
 | `src/linux.rs`、`src/linux/mount.rs` | Linux 与 WSL 2 的 USB 身份识别、配置盘挂载和卸载 |

@@ -35,6 +35,9 @@ fn clip(text: &str, width: usize) -> String {
 }
 
 fn preview(view: &View) -> String {
+    if view.state.profiles.is_empty() {
+        return "按 S 同步或编辑 profiles/local.toml".into();
+    }
     let Some(d) = view.device() else {
         return if view.state.devices.is_empty() {
             "仅浏览 · 连接主机后可应用".into()
@@ -72,6 +75,9 @@ fn status(screen: &Screen) -> (String, Color) {
             Ok(s) => (s.clone(), Color::Green),
             Err(e) => (format!("{e:#}"), Color::Yellow),
         };
+    }
+    if screen.syncing {
+        return ("正在从 GitHub 同步共享配置…".into(), Color::Cyan);
     }
     if let Some(d) = v.device().filter(|d| !d.ready) {
         return (d.issue.clone(), Color::Yellow);
@@ -152,8 +158,13 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
     let detail = row
         .map(|i| {
             let p = &profiles[i];
-            let description = if p.built_in { "内置" } else { &p.description };
-            format!("[{}]  {description}", p.id)
+            format!(
+                "[{}]  {} #{}  {}",
+                p.id,
+                p.source.label(),
+                p.index,
+                p.description
+            )
         })
         .unwrap_or_default();
     let details = wrap(&detail, width, (height - 8 - notes.len()).min(4));
@@ -169,7 +180,11 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
     }
     for dev in devices.iter().skip(start).take(n) {
         let prefix = if active(dev) { "›" } else { " " };
-        let id = dev.profile_id.as_deref().unwrap_or("未匹配");
+        let id = match &dev.profile_matches[..] {
+            [] => "未匹配".to_string(),
+            [one] => one.id.clone(),
+            many => format!("匹配 {} 项", many.len()),
+        };
         let mut text = format!(
             "{prefix} {}  {id}  {} {}",
             dev.usb.bus_id, dev.address, dev.rate
@@ -196,24 +211,33 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
         None => format!("共 {} 台，Tab 选择主机", devices.len()),
     };
     lines.push(Line::new(device_detail, Color::Grey));
+    let title = match (screen.demo, &v.state.synced_at) {
+        (true, _) => "── Profile · 离线演示 ".to_owned(),
+        (false, Some(stamp)) => format!("── Profile · 同步 {stamp}"),
+        (false, None) => "── Profile · 尚未同步 ".to_owned(),
+    };
     lines.push(Line::new(
-        format!("── Profile {}", "─".repeat(width - 11)),
-        Color::DarkGrey,
+        format!("{title}{}", "─".repeat(width.saturating_sub(title.width()))),
+        Color::Grey,
     ));
 
     let visible = available - n;
     let first = (row.unwrap_or(0) + 1).saturating_sub(visible);
-    let name_width = (width - 23).min(22);
+    let name_width = (width - 27).min(22);
+    if profiles.is_empty() {
+        lines.push(Line::new("暂无可用的 profile", Color::Grey));
+    }
     for (i, p) in profiles.iter().enumerate().skip(first).take(visible) {
         let cursor = Some(i) == row;
-        let current = selected.is_some_and(|d| d.profile_id.as_ref() == Some(&p.id));
+        let current = selected.is_some_and(|d| p.matches(&d.address, &d.rate));
         let name = clip(&p.name, name_width);
         let pad = " ".repeat(name_width.saturating_sub(name.width()));
         let mut text = format!(
-            "{} {name}{pad} {} {:4} {}",
+            "{} {name}{pad} {} {:4} {} {}",
             if cursor { "›" } else { " " },
             p.address,
             p.rate,
+            p.source.label(),
             if current { "当前" } else { "    " },
         );
         if text.width() + 2 + p.id.len() <= width {
@@ -235,7 +259,12 @@ fn layout(screen: &Screen, label: &str, width: usize, height: usize) -> Vec<Line
     lines.push(Line::new(preview(v), Color::Cyan));
     lines.extend(notes.into_iter().map(|s| Line::new(s, color)));
     lines.push(Line::new("↑↓ 预览    Enter 应用    U 撤销", Color::White));
-    lines.push(Line::new("Tab 换主机    R 刷新    Q 退出", Color::Cyan));
+    let keys = if screen.demo {
+        "Tab 换主机    R 刷新    Q 退出"
+    } else {
+        "Tab 换主机  S 同步  R 刷新  Q 退出"
+    };
+    lines.push(Line::new(keys, Color::Cyan));
     lines
 }
 
@@ -291,6 +320,46 @@ mod tests {
     }
 
     #[test]
+    fn first_run_and_all_current_rows_fit_the_terminal() -> anyhow::Result<()> {
+        let mut screen = Screen::default();
+        let lines = layout(&screen, "Linux", 38, 13);
+        assert!(lines.iter().any(|l| l.text.contains("暂无可用的 profile")));
+        assert!(lines.iter().any(|l| l.text.contains("S 同步")));
+        assert!(lines.iter().all(|l| l.text.width() <= 38));
+
+        let dir = tempfile::tempdir()?;
+        let demo = Demo::create(dir.path())?;
+        let engine = Engine {
+            home: dir.path().join("state"),
+            host: &demo,
+        };
+        let local = crate::profiles::Store::new(&engine.home).local;
+        std::fs::write(
+            local,
+            format!(
+                "{}{}",
+                crate::profiles::DEMO,
+                crate::profiles::DEMO.replace("2M", "keep")
+            ),
+        )?;
+        let mut state = engine.state()?;
+        state.synced_at = Some("2026-12-30T12:00:00Z".into());
+        screen.view.update(state);
+        let lines = layout(&screen, "Linux", 88, 24);
+        let current: Vec<_> = lines.iter().filter(|l| l.text.contains("当前")).collect();
+        assert_eq!(current.len(), 3);
+        assert!(current[0].text.contains("共享"));
+        assert!(current[1].text.contains("本地"));
+        assert!(current[2].text.contains("keep"));
+        assert!(lines
+            .iter()
+            .any(|l| l.text.contains("同步 2026-12-30T12:00:00Z")));
+        assert_eq!(lines.iter().filter(|l| l.selected).count(), 1);
+        assert!(screen.view.action(false).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn narrow_screen_shows_rate_only_change_and_keep() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let demo = Demo::multiple(dir.path())?;
@@ -301,7 +370,6 @@ mod tests {
         let mut state = engine.state()?;
         state.profiles[2].rate = "keep".into();
         state.profiles[2].description = "很长的说明".repeat(40);
-        state.profiles[2].built_in = false;
         state.warning = "很长的诊断信息".repeat(60);
         let mut screen = Screen::default();
         screen.view.update(state);

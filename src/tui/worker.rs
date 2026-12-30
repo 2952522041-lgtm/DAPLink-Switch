@@ -2,6 +2,7 @@
 //! on the same worker. Commands carry the exact device and profile shown.
 use crate::{
     engine::{Action, Device, Engine, State},
+    profiles::{sync, Store},
     usb::Filter,
 };
 use anyhow::Result;
@@ -12,12 +13,14 @@ use std::{
 
 pub(super) enum Request {
     Refresh,
+    Sync,
     Change(Box<(Device, Action)>),
 }
 
 pub(super) struct Update {
     pub state: State,
     pub result: Option<Result<String>>,
+    pub synced: Option<Result<String>>,
 }
 
 pub(super) fn scan(engine: &Engine, filter: &Filter) -> State {
@@ -58,19 +61,51 @@ pub(super) fn run(
         .send(Update {
             state: local,
             result: None,
+            synced: None,
         })
         .is_err()
     {
         return;
     }
     let mut request = Request::Refresh;
+    let mut download = None;
     loop {
         let result = match request {
             Request::Refresh => None,
+            Request::Sync => {
+                if !engine.host.is_demo() && download.is_none() {
+                    let home = engine.home.clone();
+                    // Only the read-only download can outlive the TUI. Publish on
+                    // this worker so an explicit write can never race the commit.
+                    download = Some(std::thread::spawn(move || sync::download(&home)));
+                }
+                None
+            }
             Request::Change(pair) => Some(change(&engine, filter, *pair)),
         };
+        let synced = if result.is_none() && download.as_ref().is_some_and(|job| job.is_finished()) {
+            let response = download
+                .take()
+                .unwrap()
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("下载任务异常退出。")));
+            Some(
+                response
+                    .and_then(|data| sync::apply(&Store::new(&engine.home), data, false))
+                    .map(|report| report.message),
+            )
+        } else {
+            None
+        };
         let state = scan(&engine, filter);
-        if updates.send(Update { state, result }).is_err() {
+        if updates
+            .send(Update {
+                state,
+                result,
+                synced,
+            })
+            .is_err()
+        {
             break;
         }
         request = match requests.recv_timeout(interval) {

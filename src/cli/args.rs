@@ -46,6 +46,18 @@ pub(super) struct Output {
 }
 
 #[derive(Args, Default)]
+pub(super) struct SyncArgs {
+    /// 获取并预览变更，不修改本地文件
+    #[arg(long, conflicts_with = "rollback")]
+    pub dry_run: bool,
+    /// 离线恢复上一版共享配置
+    #[arg(long)]
+    pub rollback: bool,
+    #[command(flatten)]
+    output: Output,
+}
+
+#[derive(Args, Default)]
 pub(super) struct Interactive {
     #[command(flatten)]
     demos: DemoArgs,
@@ -89,11 +101,13 @@ pub(super) enum Command {
     /// 查看主机、当前配置和全部 profile
     #[command(visible_alias = "list")]
     Status(Query),
-    /// 打印配置文件路径，首次创建带注释的 TOML 示例
+    /// 查看各目录、配置文件、订阅源和同步状态，首次创建模板
     Config(Output),
-    /// 按 profile ID 切换，例如 dap set central
+    /// 从 GitHub Issue 同步共享 profile，不写入探针
+    Sync(SyncArgs),
+    /// 按 profile ID 切换，例如 dap set shared/central
     #[command(
-        after_help = "内置 trident、central、tele 均为 2M。自定义项可用 keep 保持原速率。\n写入后请手动重新插拔主机并核对目标板。Linux 和 macOS 请先卸载配置盘。"
+        after_help = "ID 重名时用 local/ 或 shared/ 限定来源，仍重名时请在 TUI 逐行选择。\n写入后请手动重新插拔主机并核对目标板。Linux 和 macOS 请先卸载配置盘。"
     )]
     Set {
         /// 运行 dap list 查看可用的 profile ID
@@ -105,7 +119,7 @@ pub(super) enum Command {
     Undo(WriteArgs),
     /// 终端界面，Tab 换主机，↑↓ 预览，Enter 应用
     #[command(
-        after_help = "未连接主机时也可浏览 profile。每 2 秒自动检测，R 立即刷新。\n首次仅有一台时自动选中，断开后按 Tab 重新选择。U 撤销，Q 或 Esc 退出。"
+        after_help = "未连接主机时也可浏览 profile。S 同步共享配置，R 立即刷新本地列表和设备。\n首次仅有一台时自动选中，断开后按 Tab 重新选择。U 撤销，Q 或 Esc 退出。"
     )]
     Tui(Interactive),
     /// 挂载 Linux / WSL 2 配置盘
@@ -171,6 +185,7 @@ impl Cli {
                 (Some(&mut m.filter), None, Some(m.output.json))
             }
             Command::Config(output) => (None, None, Some(output.json)),
+            Command::Sync(args) => (None, None, Some(args.output.json)),
             Command::Version => (None, None, None),
         };
         let f = before.query.filter;

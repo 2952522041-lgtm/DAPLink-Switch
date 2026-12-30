@@ -11,7 +11,7 @@
 ## 安装
 
 > [!NOTE]
-> 本文适用于 v3.0.1。安装后运行 `dap --version` 核对版本。WSL 2 使用 Linux 版，先[转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)。各平台共用同一种 [TOML 配置格式](docs/reference.md#自定义-profile)。
+> 本文介绍当前源码。v3.0.1 及更早的发行包没有共享同步功能，运行 `dap sync --help` 可检查支持情况。WSL 2 使用 Linux 版，先[转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)。各平台共用同一种 [TOML 配置格式](docs/reference.md#自定义-profile)。
 
 ### 方法一
 
@@ -19,7 +19,7 @@
 
 ### 方法二
 
-也可以用 Cargo 安装。
+也可以用 Cargo 按版本安装。以下命令固定到已发布的 v3.0.1。如需试用当前的同步功能，使用方法三。
 
 ```sh
 cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v3.0.1 --locked --config net.git-fetch-with-cli=true
@@ -33,6 +33,18 @@ cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v3.0.
 
 通过 Cargo 安装的版本可运行 `cargo uninstall daplink-switch` 卸载。便携版直接删除解压目录即可。两种方式都会保留[本地配置和备份](docs/reference.md#本地数据)。
 
+## 首次获取团队配置
+
+运行 `dap sync` 或在 TUI 按 **S**，即可从 [DAPLink 共享配置 #1](https://github.com/trident-rm/DAPLink-Switch/issues/1) 获取清单。无需登录 GitHub 或连接探针。正常使用时没有内置项，升级后原有的手写项会[自动迁移](docs/reference.md#本地数据)，团队清单需要首次同步。
+
+```sh
+dap sync --dry-run
+dap sync
+dap list
+```
+
+同步只更新本机的共享清单。断网时可继续使用上次成功同步的配置。用 `dap sync --rollback` 离线恢复上一版共享清单，用 `dap config` 查看订阅源、同步时间和各文件的用途。详见[共享同步](docs/reference.md#共享同步)。
+
 ## 试用终端界面
 
 在终端运行 `dap` 或 `dap tui`。**没有连接 Horco 时也可以浏览本地 profile。** 界面约每 2 秒检测设备并重读配置，按 R 可立即刷新。只要配置盘已挂载，接入设备后无需重启程序。
@@ -44,11 +56,11 @@ DAPLink  /  离线演示  ·  自动检测 2s
 › 1-1  trident  1af12ab4 2M  SN 0000DEAD
   1-2  未匹配  1af12ab4 500K  SN 0000DEAD
 FAED:4873  SN 0000DEAD  Bus 1-1
-── Profile ────────────────────────────────────────────────
-  Trident                1af12ab4 2M   当前  trident
-› Central                375f0497 2M         central
-  Tele                   1af12ab7 2M         tele
-[central]  内置
+── Profile · 离线演示 ───────────────────────────────────────
+  Trident                1af12ab4 2M   共享 当前  trident
+› Central                375f0497 2M   共享       central
+  Tele                   1af12ab7 2M   共享       tele
+[central]  共享 #2
 预览  1af12ab4 2M → 375f0497 2M
 模拟设备，不会访问 USB。
 ↑↓ 预览    Enter 应用    U 撤销
@@ -69,13 +81,7 @@ WSL 2 只需安装 Linux 版。先在 Windows 用 `usbipd` [转发 USB 设备](d
 
 ## 应用 profile
 
-一份 profile 指定目标地址和无线速率。先停止调试、烧录和串口通信，运行 `dap status` 查看设备的当前配置。只有一台主机时，可直接运行下表中的命令。
-
-| 内置 profile | 无线地址   | 速率 | 切换命令          |
-| :----------- | :--------- | :--- | :---------------- |
-| Trident      | `1af12ab4` | `2M` | `dap set trident` |
-| Central      | `375f0497` | `2M` | `dap set central` |
-| Tele         | `1af12ab7` | `2M` | `dap set tele`    |
+一份 profile 指定目标地址和无线速率。先停止调试、烧录和串口通信，运行 `dap status` 查看当前配置和各项来源。只有一台主机且 ID 唯一时，可直接运行 `dap set central`。同名时用 `dap set shared/central` 或 `dap set local/central` 限定来源。同一来源仍有重名时，在 TUI 中逐行选择。
 
 > [!IMPORTANT]
 > **即使地址相同，应用固定速率的 profile 也可能改写速率。** 请先核对无线对端的设置。需要保持原速率时，使用 `rate = "keep"` 的自定义项。
@@ -100,7 +106,7 @@ dap set tele --busid 1-2
 
 ### 自定义 profile
 
-运行 `dap config` 获取配置文件的完整路径。首次运行会创建带注释的 `~/.daplink-switch/config.toml`。用文本编辑器加入下面的内容，将示例地址和速率替换为目标板的实际设置。
+运行 `dap config` 获取文件路径和说明。在 `~/.daplink-switch/profiles/local.toml` 中加入下面的内容，将示例地址和速率替换为目标板的实际设置。
 
 ```toml
 [[profiles]]
@@ -122,7 +128,10 @@ rate = "500K"
 | `dap` 或 `dap tui`     | 打开终端界面                                        |
 | `dap tui --demo-multi` | 用两台模拟主机离线练习                              |
 | `dap list`             | 查看设备与全部 profile                              |
-| `dap config`           | 显示 TOML 配置文件路径                              |
+| `dap config`           | 显示目录用途、订阅源和同步信息                      |
+| `dap sync`             | 从 GitHub Issue 更新共享清单                         |
+| `dap sync --dry-run`   | 预览共享清单变更                                     |
+| `dap sync --rollback`  | 离线恢复上一版共享清单                               |
 | `dap set <ID>`         | 用 profile ID 切换配置                              |
 | `dap undo`             | 在重新插拔前撤销该主机最近一次写入                  |
 | `dap status --json`    | 输出设备状态，供脚本或 Agent 读取                   |

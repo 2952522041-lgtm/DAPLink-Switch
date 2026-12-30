@@ -36,16 +36,16 @@ fn offline_scan_failure_and_filter_errors_keep_local_profiles() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let probes = Probes::default();
     let engine = Engine {
-        home: dir.path().join("home"),
+        home: dir.path().join("state"),
         host: &probes,
     };
-    let (path, _) = profiles::init(&engine.home)?;
+    let demo = Demo::multiple(dir.path())?;
+    let path = profiles::Store::new(&engine.home).local;
     fs::write(path, custom("12345678"))?;
     let filter = Filter {
         serial: Some("0000DEAD".into()),
         ..Default::default()
     };
-    let demo = Demo::multiple(dir.path())?;
     let mut view = View::default();
     view.update(worker::scan(&engine, &filter));
     assert!(view.state.warning.contains("模拟扫描错误"));
@@ -82,7 +82,7 @@ fn selection_never_follows_a_replacement_or_remaining_device() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let probes = Probes::default();
     let engine = Engine {
-        home: dir.path().join("home"),
+        home: dir.path().join("state"),
         host: &probes,
     };
     let ports = Demo::multiple(dir.path())?.scan()?;
@@ -124,10 +124,10 @@ fn profile_changes_require_fresh_selection_but_do_not_block_undo() -> Result<()>
     let dir = tempfile::tempdir()?;
     let demo = Demo::create(dir.path())?;
     let engine = Engine {
-        home: dir.path().join("home"),
+        home: dir.path().join("state"),
         host: &demo,
     };
-    let (path, _) = profiles::init(&engine.home)?;
+    let path = profiles::Store::new(&engine.home).local;
     let mut view = View::default();
     fs::write(&path, custom("01234567"))?;
     view.update(engine.state()?);
@@ -147,7 +147,7 @@ fn profile_changes_require_fresh_selection_but_do_not_block_undo() -> Result<()>
     fs::write(&path, "invalid")?;
     view.update(engine.state()?);
     assert!(view.action(false).is_err());
-    assert!(view.state.warning.contains("config.toml"));
+    assert!(view.state.warning.contains("local.toml"));
     assert_eq!(view.device().unwrap().address, "375f0497");
     worker::change(&engine, &filter, view.action(true)?)?;
     fs::write(&path, "")?;
@@ -162,7 +162,7 @@ fn multiple_devices_keep_independent_previews_and_undo() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let demo = Demo::multiple(dir.path())?;
     let engine = Engine {
-        home: dir.path().join("home"),
+        home: dir.path().join("state"),
         host: &demo,
     };
     let mut view = View::default();
@@ -177,7 +177,7 @@ fn multiple_devices_keep_independent_previews_and_undo() -> Result<()> {
     view.navigate(KeyCode::End);
     view.navigate(KeyCode::Tab);
     assert_eq!(view.row(), Some(1));
-    assert!(!engine.home.exists());
+    assert!(!engine.home.join("backups").exists());
     worker::change(&engine, &filter, view.action(false)?)?;
     view.update(engine.state()?);
     assert_eq!(view.device().unwrap().address, "375f0497");
@@ -198,8 +198,8 @@ fn multiple_devices_keep_independent_previews_and_undo() -> Result<()> {
 fn worker_refreshes_without_input_then_processes_explicit_writes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let demo = Demo::create(dir.path())?;
-    let home = dir.path().join("home");
-    let (path, _) = profiles::init(&home)?;
+    let home = dir.path().join("state");
+    let path = profiles::Store::new(&home).local;
     let (send, requests) = mpsc::sync_channel(1);
     let (publish, updates) = mpsc::sync_channel(1);
     let mut screen = Screen::default();
@@ -242,4 +242,117 @@ fn worker_refreshes_without_input_then_processes_explicit_writes() -> Result<()>
         }
         Ok(())
     })
+}
+
+#[test]
+fn duplicate_rows_are_individually_selectable_and_all_matches_are_visible() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let demo = Demo::create(dir.path())?;
+    let engine = Engine {
+        home: dir.path().join("state"),
+        host: &demo,
+    };
+    let store = profiles::Store::new(&engine.home);
+    let keep = custom("1af12ab4").replace("bench", "trident");
+    let other = custom("01020304").replace("bench", "trident");
+    fs::write(&store.local, format!("{keep}{keep}{other}"))?;
+    let mut view = View::default();
+    view.update(engine.state()?);
+    let d = view.device().unwrap();
+    let matches = serde_json::to_value(&d.profile_matches)?;
+    assert_eq!(
+        matches,
+        serde_json::json!([
+            {"Source":"shared","Index":1,"Id":"trident"},
+            {"Source":"local","Index":1,"Id":"trident"},
+            {"Source":"local","Index":2,"Id":"trident"},
+        ])
+    );
+    assert!(profiles::choose(&view.state.profiles, "trident").is_err());
+    assert!(profiles::choose(&view.state.profiles, "local/trident").is_err());
+    assert_eq!(
+        profiles::choose(&view.state.profiles, "shared/trident")?.index,
+        1
+    );
+    view.navigate(KeyCode::End);
+    assert_eq!(view.row(), Some(5));
+    view.navigate(KeyCode::Up);
+    assert_eq!(view.row(), Some(4));
+    view.navigate(KeyCode::Up);
+    assert_eq!(view.row(), Some(3));
+    view.navigate(KeyCode::End);
+    let pending = view.action(false)?;
+    fs::write(&store.local, format!("{other}{keep}{keep}"))?;
+    assert!(worker::change(&engine, &Filter::default(), pending).is_err());
+    view.update(engine.state()?);
+    assert!(view.preview().is_none());
+    view.navigate(KeyCode::Home);
+    for _ in 0..3 {
+        view.navigate(KeyCode::Down);
+    }
+    worker::change(&engine, &Filter::default(), view.action(false)?)?;
+    view.update(engine.state()?);
+    assert_eq!(view.device().unwrap().address, "01020304");
+    assert_eq!(view.device().unwrap().profile_matches.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn only_explicit_sync_starts_a_single_download_and_demo_stays_offline() -> Result<()> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let mut screen = Screen::default();
+    screen.key(KeyCode::Char('r'), &tx)?;
+    assert!(matches!(rx.try_recv(), Ok(Request::Refresh)));
+    screen.key(KeyCode::Char('S'), &tx)?;
+    assert!(matches!(rx.try_recv(), Ok(Request::Sync)));
+    screen.key(KeyCode::Char('s'), &tx)?;
+    assert!(rx.try_recv().is_err());
+    assert!(screen.syncing);
+    screen.receive(Update {
+        state: Default::default(),
+        result: None,
+        synced: Some(Err(anyhow::anyhow!("offline"))),
+    });
+    assert!(!screen.syncing);
+    assert!(screen.notice.unwrap().is_err());
+    let mut demo = Screen {
+        demo: true,
+        ..Screen::default()
+    };
+    demo.key(KeyCode::Char('s'), &tx)?;
+    assert!(!demo.syncing && rx.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn refreshing_a_changed_shared_row_drops_only_the_affected_preview() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let demo = Demo::multiple(dir.path())?;
+    let engine = Engine {
+        home: dir.path().join("state"),
+        host: &demo,
+    };
+    let store = profiles::Store::new(&engine.home);
+    fs::write(&store.local, custom("87654321"))?;
+    let mut view = View::default();
+    view.update(engine.state()?);
+    view.navigate(KeyCode::Tab);
+    view.navigate(KeyCode::Down);
+    assert_eq!(view.preview().unwrap().id, "central");
+    let queued = view.action(false)?;
+    view.navigate(KeyCode::Tab);
+    view.navigate(KeyCode::End);
+    assert_eq!(view.preview().unwrap().id, "bench");
+    fs::write(
+        &store.shared,
+        profiles::DEMO.replace("375f0497", "11112222"),
+    )?;
+    view.update(engine.state()?);
+    assert_eq!(view.preview().unwrap().id, "bench");
+    view.navigate(KeyCode::Tab);
+    assert!(view.preview().is_none());
+    assert!(view.action(false).is_err());
+    assert!(worker::change(&engine, &Filter::default(), queued).is_err());
+    assert!(!engine.home.join("backups").exists());
+    Ok(())
 }

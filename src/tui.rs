@@ -59,12 +59,13 @@ struct Screen {
     view: View,
     notice: Option<Result<String>>,
     writing: bool,
+    syncing: bool,
     demo: bool,
 }
 
 impl Screen {
     fn receive(&mut self, update: Update) -> bool {
-        if update.result.is_none() && update.state == self.view.state {
+        if update.result.is_none() && update.synced.is_none() && update.state == self.view.state {
             return false;
         }
         if let Some(result) = &update.result {
@@ -73,14 +74,26 @@ impl Screen {
                 self.view.clear_preview();
             }
         }
+        if update.synced.is_some() {
+            self.syncing = false;
+        }
         self.view.update(update.state);
-        self.notice = update.result;
+        self.notice = update.result.or(update.synced);
         true
     }
 
     fn key(&mut self, code: KeyCode, requests: &SyncSender<Request>) -> Result<()> {
         self.notice = None;
         match code {
+            KeyCode::Char('s' | 'S') if !self.demo && !self.syncing => {
+                match requests.try_send(Request::Sync) {
+                    Ok(()) => self.syncing = true,
+                    Err(mpsc::TrySendError::Full(_)) => {
+                        self.notice = Some(Err(anyhow::anyhow!("正在刷新，请稍后重试。")));
+                    }
+                    Err(mpsc::TrySendError::Disconnected(_)) => bail!("检测任务已停止。"),
+                }
+            }
             KeyCode::Char('r' | 'R') => {
                 // A refresh already waiting in the queue covers repeated R presses.
                 if let Err(mpsc::TrySendError::Disconnected(_)) =

@@ -2,7 +2,7 @@
 //! preview. Only the latter is a request the user can apply with Enter.
 use crate::{
     engine::{Action, Device, State},
-    profiles::Profile,
+    profiles::{self, Profile, ProfileMatch},
     usb::Usb,
 };
 use anyhow::{ensure, Context, Result};
@@ -15,7 +15,7 @@ pub(super) struct View {
     selected: Option<Usb>,
     seen_devices: bool,
     previews: HashMap<Usb, Profile>,
-    browsing: Option<String>,
+    browsing: Option<ProfileMatch>,
 }
 
 impl View {
@@ -56,17 +56,18 @@ impl View {
     }
 
     pub fn row(&self) -> Option<usize> {
-        let id = if let Some(d) = self.device() {
-            self.previews
-                .get(&d.usb)
-                .map(|p| &p.id)
-                .or(d.profile_id.as_ref())
+        let profiles = &self.state.profiles;
+        if let Some(d) = self.device() {
+            if let Some(preview) = self.previews.get(&d.usb) {
+                return profiles.iter().position(|p| p == preview);
+            }
+            profiles.iter().position(|p| p.matches(&d.address, &d.rate))
         } else {
             self.browsing
                 .as_ref()
-                .or_else(|| self.state.profiles.first().map(|p| &p.id))
-        }?;
-        self.state.profiles.iter().position(|p| p.id == *id)
+                .and_then(|key| profiles.iter().position(|p| key.identifies(p)))
+                .or_else(|| (!profiles.is_empty()).then_some(0))
+        }
     }
 
     pub fn preview(&self) -> Option<&Profile> {
@@ -101,7 +102,7 @@ impl View {
         if let Some(usb) = &self.selected {
             self.previews.insert(usb.clone(), profile.clone());
         } else {
-            self.browsing = Some(profile.id.clone());
+            self.browsing = Some(profile.key());
         }
     }
 
@@ -112,7 +113,12 @@ impl View {
             ensure!(d.undo.address.is_some(), "本次连接没有匹配的撤销记录。");
             Action::Undo
         } else {
-            ensure!(!self.state.profiles.is_empty(), "{}", self.state.warning);
+            ensure!(
+                !self.state.profiles.is_empty(),
+                "{} {}",
+                profiles::EMPTY,
+                self.state.warning
+            );
             let p = self.preview().context("请先用 ↑↓ 选择要应用的 profile。")?;
             Action::Set(p.clone())
         };

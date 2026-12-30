@@ -6,10 +6,13 @@
 | --- | --- |
 | `{command} status` | 查看主机的 USB 位置、地址、速率和当前 profile |
 | `{command} tui` | 打开终端界面 |
-| `{command} set central` | 应用 Central 的地址和 `2M` 速率 |
+| `{command} sync` | 手动同步 GitHub Issue 中的共享配置 |
+| `{command} set shared/central` | 应用同步后的 Central 配置 |
 | `{command} undo` | 重新插拔前撤销当前主机最近一次切换 |
 
-未连接主机也能运行 `{command} tui` 浏览本地 profile。界面约每 2 秒检测设备和配置文件，按 R 立即刷新。首次只有一台主机时自动选中，多台或断开重连后按 Tab 选主机。用 ↑↓ 预览地址和速率，按 Enter 应用，U 撤销，Q 退出。
+首次使用时，运行 `{command} sync` 或在 TUI 按 S 从 [Issue #1](https://github.com/trident-rm/DAPLink-Switch/issues/1) 获取共享配置。同步不写探针。断网仍可使用上一次的清单，`{command} sync --rollback` 可恢复上一版共享清单。
+
+未连接主机也能运行 `{command} tui` 浏览本地 profile。界面约每 2 秒检测设备和配置文件，按 R 立即刷新本地状态。首次只有一台主机时自动选中，多台或断开重连后按 Tab 选主机。用 ↑↓ 预览地址和速率，按 Enter 应用，U 撤销，Q 退出。
 
 运行 `{command} tui --demo-multi` 可以用两台模拟主机练习。命令行可按本机 USB 位置选择设备，例如 `{command} set central --busid 1-2`，请替换实际位置。
 
@@ -20,6 +23,6 @@
 - Linux 和 WSL 2 中若配置盘尚未挂载，运行 `./dap mount`。切换完成后用 `./dap unmount` 卸载专用挂载点。其他位置的盘用原工具卸载。
 - macOS 通用版支持 Apple 芯片和 Intel，使用临时签名，未经 Apple 公证。
 
-运行 `{command} config` 获取 TOML 配置文件路径，首次运行会创建示例。[自定义 profile](docs/reference.md#自定义-profile) 可指定速率，或使用 `keep` 保持设备原速率。备份按设备分别保存在 [本地数据目录](docs/reference.md#本地数据)。
+运行 `{command} config` 查看各文件用途和同步信息。请在 `profiles/local.toml` 中编写[自定义 profile](docs/reference.md#自定义-profile)，可指定速率或使用 `keep` 保持设备原速率。备份按设备分别保存在 [本地数据目录](docs/reference.md#本地数据)。
 
 [命令与平台参考](docs/reference.md) · [版本与提交](VERSION.txt) · [第三方声明](docs/THIRD-PARTY-NOTICES.txt)

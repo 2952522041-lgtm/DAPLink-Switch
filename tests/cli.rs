@@ -153,18 +153,34 @@ fn config_prints_the_path_creates_a_template_and_never_overwrites() {
         .arg("config");
     let out = cmd.output().unwrap();
     assert!(out.status.success(), "{out:?}");
-    assert_eq!(
-        String::from_utf8(out.stdout).unwrap().trim(),
-        path.to_str().unwrap()
-    );
-    assert!(std::fs::read_to_string(&path)
+    let text = String::from_utf8(out.stdout).unwrap();
+    let dir = path.parent().unwrap();
+    for name in [
+        "config.toml",
+        "profiles",
+        "profiles/local.toml",
+        "profiles/shared.toml",
+        "profiles/backups",
+        "backups",
+    ] {
+        let expected: std::path::PathBuf = dir.join(name).components().collect();
+        assert!(text.contains(expected.to_str().unwrap()), "{text}");
+    }
+    assert!(text.contains("尚未同步") && text.contains("trident-rm/DAPLink-Switch#1"));
+    assert!(std::fs::read_to_string(dir.join("profiles/local.toml"))
         .unwrap()
         .contains("# [[profiles]]"));
-    std::fs::write(&path, "invalid TOML").unwrap();
-    let out = cmd.arg("--json").output().unwrap();
-    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(!dir.join("profiles/shared.toml").exists());
+    let reply: Value = serde_json::from_slice(&cmd.arg("--json").output().unwrap().stdout).unwrap();
     assert_eq!(reply["Path"], path.to_str().unwrap());
     assert_eq!(reply["Changed"], false);
+    assert_eq!(reply["SharedCount"], 0);
+    std::fs::write(&path, "invalid TOML").unwrap();
+    let out = cmd.output().unwrap();
+    assert!(!out.status.success());
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(reply["Message"].as_str().unwrap().contains("config.toml"));
+    assert_eq!(reply["Path"], path.to_str().unwrap());
     assert_eq!(std::fs::read_to_string(path).unwrap(), "invalid TOML");
 }
 
@@ -178,7 +194,8 @@ fn set_uses_profile_id_only() {
         let out = cli(&["set", id], 0);
         let d = &out["State"]["Devices"][0];
         assert_eq!(d["Address"], address);
-        assert_eq!(d["ProfileId"], id);
+        assert!(d.get("ProfileId").is_none());
+        assert_eq!(d["ProfileMatches"][0]["Id"], id);
         assert_eq!(d["Rate"], "2M");
         assert!(d.get("Id").is_none() && d.get("UndoId").is_none());
         assert_eq!(out["Changed"], id != "trident");
@@ -191,7 +208,7 @@ fn set_uses_profile_id_only() {
     assert_eq!(
         state["State"]["Profiles"][0],
         serde_json::json!({
-            "Id":"trident","Name":"Trident","Description":"","Address":"1af12ab4","Rate":"2M","BuiltIn":true
+            "Id":"trident","Name":"Trident","Description":"","Address":"1af12ab4","Rate":"2M","Source":"shared","Index":1
         })
     );
 }
@@ -205,7 +222,7 @@ fn same_serial_select_by_bus_and_change_rate_only() {
     assert_eq!(devices[0]["Serial"], devices[1]["Serial"]);
     assert_eq!(devices[0]["BusId"], "1-1");
     assert_eq!(devices[1]["BusId"], "1-2");
-    assert!(devices[1]["ProfileId"].is_null());
+    assert_eq!(devices[1]["ProfileMatches"], serde_json::json!([]));
     for args in [
         &["set", "central"][..],
         &["status", "--pid", "4873"],
@@ -237,7 +254,7 @@ fn same_serial_select_by_bus_and_change_rate_only() {
     );
     assert_eq!(result["Changed"], true);
     let device = &result["State"]["Devices"][0];
-    assert_eq!(device["ProfileId"], "trident");
+    assert_eq!(device["ProfileMatches"][0]["Id"], "trident");
     assert_eq!(device["UndoAddress"], device["Address"]);
     assert_eq!(device["UndoRate"], "500K");
     assert_eq!(device["Rate"], "2M");
@@ -290,7 +307,10 @@ fn status_is_a_fresh_demo_each_time() {
     let s = cli(&["status"], 0);
     assert_eq!(s["State"]["Profiles"].as_array().unwrap().len(), 3);
     assert_eq!(s["State"]["Devices"][0]["Serial"], "0000DEAD");
-    assert_eq!(s["State"]["Devices"][0]["ProfileId"], "trident");
+    assert_eq!(
+        s["State"]["Devices"][0]["ProfileMatches"][0]["Id"],
+        "trident"
+    );
     assert_eq!(s["Changed"], false);
     assert_eq!(s["RadioVerified"], false);
 }
@@ -318,4 +338,84 @@ fn agent_calls_never_enter_the_interactive_ui() {
         .unwrap();
     assert_eq!(piped.status.code(), Some(2));
     assert!(piped.stdout.is_empty());
+}
+
+#[test]
+fn migrate_legacy_preserving_comments_and_existing_targets() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join(".daplink-switch");
+    let settings = root.join("config.toml");
+    let local = root.join("profiles/local.toml");
+    let backup = root.join("config.toml.bak");
+    let legacy = "# 私人备注\r\n[[profiles]]\r\nid='lab'\r\nname='测试'\r\naddress='00123456'\r\nrate='keep'\r\n";
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(&settings, legacy).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_dap"));
+    cmd.env(
+        if cfg!(windows) { "USERPROFILE" } else { "HOME" },
+        temp.path(),
+    )
+    .args(["config", "--json"]);
+    let first = cmd.output().unwrap();
+    assert!(first.status.success(), "{first:?}");
+    let reply: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(reply["Changed"], true);
+    assert_eq!(reply["LocalCount"], 1);
+    assert_eq!(std::fs::read_to_string(&local).unwrap(), legacy);
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), legacy);
+    assert!(!std::fs::read_to_string(&settings)
+        .unwrap()
+        .contains("profiles"));
+    let second: Value = serde_json::from_slice(&cmd.output().unwrap().stdout).unwrap();
+    assert_eq!(second["Changed"], false);
+
+    let other = legacy.replace("00123456", "000000ff");
+    std::fs::write(&settings, &other).unwrap();
+    let conflict = cmd.output().unwrap();
+    assert!(!conflict.status.success());
+    assert!(String::from_utf8(conflict.stdout)
+        .unwrap()
+        .contains("手动迁移"));
+    assert_eq!(std::fs::read_to_string(&local).unwrap(), legacy);
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), other);
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), legacy);
+}
+
+#[test]
+fn sync_flags_json_and_demo_are_isolated() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let root = temp.path().join(".daplink-switch");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("config.toml"), "[sync]\nissue=0").unwrap();
+    for args in [
+        &["sync", "--dry-run", "--rollback"][..],
+        &["--demo", "sync"],
+        &["sync", "--demo"],
+        &["sync", "--busid", "1-1"],
+        &["sync", "--dry-run"],
+        &["sync", "--rollback"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dap"))
+            .env(home, temp.path())
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stderr.is_empty());
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(reply["Ok"], false);
+    }
+    let demo = Command::new(env!("CARGO_BIN_EXE_dap"))
+        .env(home, temp.path())
+        .args(["--demo", "set", "shared/central", "--json"])
+        .output()
+        .unwrap();
+    assert!(demo.status.success());
+    assert_eq!(
+        std::fs::read_to_string(root.join("config.toml")).unwrap(),
+        "[sync]\nissue=0"
+    );
+    assert!(!root.join("profiles").exists());
 }

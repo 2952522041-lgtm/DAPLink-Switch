@@ -1,0 +1,17 @@
+[[profiles]]
+id = "trident"
+name = "Trident"
+address = "1af12ab4"
+rate = "2M"
+
+[[profiles]]
+id = "central"
+name = "Central"
+address = "375f0497"
+rate = "2M"
+
+[[profiles]]
+id = "tele"
+name = "Tele"
+address = "1af12ab7"
+rate = "2M"

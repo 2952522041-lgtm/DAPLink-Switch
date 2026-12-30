@@ -36,8 +36,12 @@ fn setup() -> Result<(tempfile::TempDir, Fake)> {
     ))
 }
 
+fn demo_profiles() -> Vec<Profile> {
+    profiles::parse(profiles::DEMO.as_bytes(), profiles::Source::Shared).unwrap()
+}
+
 fn set(id: &str) -> Action {
-    Action::Set(profiles::choose(&profiles::defaults(), id).unwrap().clone())
+    Action::Set(profiles::choose(&demo_profiles(), id).unwrap().clone())
 }
 
 fn custom(rate: &str, address: &str) -> String {
@@ -55,6 +59,7 @@ rate="{rate}"
 #[test]
 fn switch_backup_preserve_and_undo() -> Result<()> {
     let (tmp, fake) = setup()?;
+    fs::rename(tmp.path().join("state"), tmp.path().join("测试 空间"))?;
     let e = Engine {
         home: tmp.path().join("测试 空间"),
         host: &fake,
@@ -98,7 +103,7 @@ fn rates_round_trip_even_after_profile_edit_or_config_error() -> Result<()> {
             home: tmp.path().join("state"),
             host: &h,
         };
-        let (path, _) = profiles::init(&e.home)?;
+        let path = Store::new(&e.home).local;
         fs::write(&path, custom(rate, "1af12ab4"))?;
         let mut state = e.state()?;
         let profile = state.profiles.pop().unwrap();
@@ -115,13 +120,13 @@ fn rates_round_trip_even_after_profile_edit_or_config_error() -> Result<()> {
                 .changed
         );
         let now = e.state()?.devices.remove(0);
-        assert_eq!(now.profile_id.as_deref(), Some("test"));
+        assert_eq!(now.profile_matches[0].id, "test");
         assert_eq!(now.rate, rate);
         assert_eq!(now.undo.rate.as_deref(), Some("2M"));
         fs::write(&path, "invalid TOML")?;
         let mut invalid = e.state()?;
         assert!(invalid.profiles.is_empty());
-        assert!(invalid.warning.contains("config.toml"));
+        assert!(invalid.warning.contains("local.toml"));
         let d = invalid.devices.remove(0);
         assert_eq!(d.rate, rate);
         assert!(e.switch(&Filter::default(), &d, set("tele")).is_err());
@@ -138,7 +143,7 @@ fn keep_undo_does_not_overwrite_rate() -> Result<()> {
         home: tmp.path().join("state"),
         host: &h,
     };
-    let (path, _) = profiles::init(&e.home)?;
+    let path = Store::new(&e.home).local;
     fs::write(path, custom("keep", "12345678"))?;
     let mut state = e.state()?;
     let d = &state.devices[0];
@@ -147,7 +152,7 @@ fn keep_undo_does_not_overwrite_rate() -> Result<()> {
         d,
         Action::Set(state.profiles.pop().unwrap()),
     )?;
-    assert_eq!(e.state()?.devices[0].profile_id.as_deref(), Some("test"));
+    assert_eq!(e.state()?.devices[0].profile_matches[0].id, "test");
     fs::write(
         d.port.path(),
         String::from_utf8(d.port.bytes()?)?.replace("2M", "1M"),
@@ -286,7 +291,7 @@ fn block_unsaved_target_failed_backup_and_parallel_writer() -> Result<()> {
     };
     let d = &e.state()?.devices.remove(0);
     let old = d.port.bytes()?;
-    let mut forged = profiles::defaults().remove(0);
+    let mut forged = demo_profiles().remove(0);
     forged.address = "11223344".into();
     assert!(e
         .switch(&Filter::default(), d, Action::Set(forged))
@@ -299,5 +304,45 @@ fn block_unsaved_target_failed_backup_and_parallel_writer() -> Result<()> {
     fs::write(e.home.join("backups"), "unavailable")?;
     assert!(e.switch(&Filter::default(), d, set("tele")).is_err());
     assert_eq!(d.port.bytes()?, old);
+    Ok(())
+}
+
+#[test]
+fn no_implicit_profiles_and_recheck_new_ambiguity_before_cli_write() -> Result<()> {
+    let (tmp, h) = setup()?;
+    let e = Engine {
+        home: tmp.path().join("empty"),
+        host: &h,
+    };
+    let empty = e.state()?;
+    assert!(empty.profiles.is_empty() && empty.warning.is_empty());
+    assert!(empty.devices[0].profile_matches.is_empty());
+    assert!(!e.home.exists());
+    let store = Store::new(&e.home);
+    store.init()?;
+    fs::write(&store.local, custom("2M", "01020304"))?;
+    let before = e.state()?;
+    let device = &before.devices[0];
+    let original = device.port.bytes()?;
+    let row = profiles::choose(&before.profiles, "test")?.clone();
+    fs::write(&store.shared, custom("keep", "11112222"))?;
+    let err = e
+        .switch(
+            &Filter::default(),
+            device,
+            Action::SetById(row.clone(), "test".into()),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("多条记录"));
+    assert_eq!(original, device.port.bytes()?);
+    assert!(!e.home.join("backups").exists());
+    assert!(
+        e.switch(
+            &Filter::default(),
+            device,
+            Action::SetById(row, "local/test".into())
+        )?
+        .changed
+    );
     Ok(())
 }

@@ -110,18 +110,31 @@ pub fn read(path: &Path, dev: Option<u64>, limit: usize) -> Result<Vec<u8>> {
     read_fd(&mut open(path, false, false, dev)?, limit)
 }
 
-pub fn save(path: &Path, data: &[u8]) -> Result<()> {
+fn staged(path: &Path, data: &[u8]) -> Result<tempfile::NamedTempFile> {
     let dir = path.parent().context("缺少本机目录。")?;
     fs::create_dir_all(dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(data)?;
     tmp.as_file().sync_all()?;
     ensure!(
-        read_fd(tmp.as_file_mut(), 65536)? == data,
+        read_fd(tmp.as_file_mut(), data.len())? == data,
         "本机文件校验失败。"
     );
-    tmp.persist_noclobber(path)?;
-    ensure!(read(path, None, 65536)? == data, "本机文件回读不一致。");
+    Ok(tmp)
+}
+
+pub fn save(path: &Path, data: &[u8]) -> Result<()> {
+    staged(path, data)?.persist_noclobber(path)?;
+    ensure!(
+        read(path, None, data.len())? == data,
+        "本机文件回读不一致。"
+    );
+    Ok(())
+}
+
+// Only for replaceable local files. Never replace a probe's CONF.TXT.
+pub fn replace(path: &Path, data: &[u8]) -> Result<()> {
+    staged(path, data)?.persist(path)?;
     Ok(())
 }
 

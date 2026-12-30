@@ -16,11 +16,33 @@
 
 `--json` 的结果和错误始终为纯 JSON。`dap config` 输出的路径始终不带颜色。
 
+## 共享同步
+
+默认订阅 [trident-rm/DAPLink-Switch#1](https://github.com/trident-rm/DAPLink-Switch/issues/1)。使用公开 GitHub Issue，无需登录、Git 或 GitHub CLI。维护者应确认能编辑正文的成员都有权发布配置。正文保留一个标记为 `toml` 的围栏代码块，内容使用下节的 `[[profiles]]` 格式。评论和其他说明不会导入。
+
+| 操作 | 效果 |
+| --- | --- |
+| `dap sync --dry-run` | 联网预览新增、删除和修改，不写入本地文件 |
+| `dap sync` 或 TUI 按 S | 联网获取并校验完整清单，直接替换共享缓存，远端移除的条目随之删除 |
+| `dap sync --rollback` | 离线恢复上一版共享清单，消耗这份回滚备份。设备上的写入请用 `dap undo` 撤销 |
+
+其他命令、启动 TUI 和按 R 均不联网。同步无需连接设备，不会自动写入探针。网络错误、GitHub 限流、PR 编号、缺失或多个 TOML 块、空清单和字段错误都会停止更新。再次同步相同内容时，保留已有回滚版本。
+
+用 `dap config` 查看完整路径、各文件用途、订阅源、UTC 同步时间和条目数。首次执行会创建主配置与本地清单的注释模板。Windows 上 `~` 对应 `%USERPROFILE%`，WSL 使用当前发行版内的用户目录。
+
+要订阅另一篇公开 Issue，在 `~/.daplink-switch/config.toml` 中设置仓库和正整数编号，以下为示例。
+
+```toml
+[sync]
+repo = "example-team/daplink-profiles"
+issue = 42
+```
+
+更换来源后，首次成功同步前仍使用旧缓存。用 `dap config` 核对订阅源和当前缓存来源。成功换源会清除旧来源的回滚记录。
+
 ## 自定义 profile
 
-运行 `dap config`，终端会打印 `~/.daplink-switch/config.toml` 的完整路径。文件不存在时自动创建注释模板，已有文件原样保留。该命令无需连接探针。Windows 上 `~` 对应 `%USERPROFILE%`，WSL 使用当前发行版内的用户目录。
-
-用 UTF-8 保存 TOML 文件。每个自定义项使用一段 `[[profiles]]`，所有主机共用一份列表。例如下列两项指向同一地址，分别用于保留当前速率和显式设置 `125K`。
+用 UTF-8 编辑 `~/.daplink-switch/profiles/local.toml`。每个自定义项使用一段 `[[profiles]]`，所有主机共用一份列表。例如下列两项指向同一地址，分别用于保留当前速率和显式设置 `125K`。
 
 ```toml
 [[profiles]]
@@ -40,13 +62,15 @@ rate = "125K"
 
 | 字段 | 规则 |
 | --- | --- |
-| `id` | 稳定的短标识，用于 `dap set <ID>`。英文字母开头，限 1–32 位英文字母、数字、下划线和短横线。忽略大小写，不能重名 |
+| `id` | 用于 `dap set <ID>`。英文字母开头，限 1–32 位英文字母、数字、下划线和短横线。忽略大小写，允许重名 |
 | `name` | 显示名，1–40 个字符，可使用中文 |
 | `description` | 单行说明，可省略或留空，最多 200 个字符 |
 | `address` | 8 位十六进制无线地址，按字符串填写，保留前导零 |
 | `rate` | [V208 无线速率](https://oshwhub.com/ylj2000/dap_v208_v305_open)可选 `2M`、`1M`、`500K`、`125K`。`keep` 表示保留设备速率，只改地址 |
 
-内置 `trident`、`central`、`tele` 只读，均为 `2M`。包含内置项最多 100 项，配置文件上限 64 KiB。每个地址和速率的组合只能出现一次。设备状态先匹配地址和速率均相同的项，其次匹配同地址的 `keep`。例如设备的实读值为 `0123abcd` 和 `125K` 时，上例匹配 `bench-slow`。此时应用 `bench` 不会写入，仍显示 `bench-slow`。
+本地和共享清单各限 100 项、64 KiB。允许重复记录，保留各文件内的顺序和数量。地址相同且速率匹配或指定 `keep` 的所有项同时标为「当前」。例如设备的实读值为 `0123abcd` 和 `125K` 时，以上两项都匹配。改为 `2M` 后只匹配 `bench`。
+
+`dap set bench` 需在两份清单中唯一命中。可用 `dap set local/bench` 或 `dap set shared/bench` 限定来源。若仍重名，命令列出候选项并停止，请用 TUI 逐行选择。来源和序号由程序生成，无需写入 TOML。
 
 保存后运行 `dap list` 检查。TUI 会自动重读文件，也可以按 R 立即刷新。修改文件、刷新和连接设备均不会自动写入。TOML 解析或校验失败时，暂停应用所有 profile，仍能查询设备和撤销。修复文件后，下一次刷新会恢复列表。
 
@@ -84,7 +108,7 @@ dap undo --busid 1-1
 
 ## 交互界面
 
-运行 `dap tui`，或在交互式终端直接运行 `dap`。Windows 也可双击 `dap.exe`。终端最小尺寸为 40 列 × 13 行，尺寸不足时暂停写入。上方列出主机和实读配置，下方显示内置与自定义 profile。「当前」标出实读匹配项，`›` 标出选中的主机和正在浏览的 profile。
+运行 `dap tui`，或在交互式终端直接运行 `dap`。Windows 也可双击 `dap.exe`。终端最小尺寸为 40 列 × 13 行，尺寸不足时暂停写入。上方列出主机和实读配置，下方显示共享与本地 profile。「当前」标出所有实读匹配项，`›` 标出选中的主机和正在浏览的 profile。
 
 | 按键 | 操作 |
 | --- | --- |
@@ -93,6 +117,7 @@ dap undo --busid 1-1
 | Home / End | 选择第一个或最后一个 profile |
 | Enter | 将明确选过的 profile 应用到选中的主机 |
 | U | 撤销选中主机在本次连接中的最近一次写入 |
+| S | 在后台同步共享清单，下载时仍可浏览当前列表。演示模式禁用 |
 | R | 立即重新检测设备和配置文件 |
 | Q / Esc | 退出 |
 
@@ -102,7 +127,7 @@ dap undo --busid 1-1
 
 选中主机后，默认显示当前匹配项。未匹配时，根据实读地址和速率选择目标。应用前请核对预览中的原值和目标值。`keep` 保留设备速率。修改或删除正在预览的 profile 会取消对应预览，按方向键重新选择后才能应用。
 
-`dap tui --demo` 模拟一台主机，`dap tui --demo-multi` 模拟两台序列号相同、USB 位置不同的主机。演示只使用新的临时配置和内置项，退出后清除。
+`dap tui --demo` 模拟一台主机，`dap tui --demo-multi` 模拟两台序列号相同、USB 位置不同的主机。演示只使用临时模拟清单，退出后清除。
 
 ## 脚本与 Agent
 
@@ -113,11 +138,12 @@ dap --demo-multi set central --busid 1-2 --expect 1af12ab4 --expect-rate 500K --
 
 实机调用时先检查 `dap status --json` 的 `State.Warning`，从 `State.Devices` 中选择 `Ready=true` 的主机。建议将返回的四项 USB 信息作为筛选条件传给 `set` 或 `undo`。`--expect` 核对当前地址，`--expect-rate` 核对当前速率，任一不符即停止。
 
-- `State.Profiles` 每项包含 `Id`、`Name`、`Description`、`Address`、`Rate`、`BuiltIn`。
-- `State.Devices` 每项包含 `Vid`、`Pid`、`Serial`、`BusId`、`Drive`、`Mode`、`ProfileId`、`Address`、`Rate`、`Ready`、`Issue`、`UndoAddress`、`UndoRate`。未匹配的 `ProfileId` 为 `null`。`UndoAddress` 为 `null` 时不可撤销，有地址但 `UndoRate` 为 `null` 时只撤销地址。
+- `State.Profiles` 每项包含 `Id`、`Name`、`Description`、`Address`、`Rate`、`Source` 和 `Index`。`Source` 取 `local` 或 `shared`，替代旧版 `BuiltIn`。`Index` 是从 1 开始的文件内位置，只在本次读取中有效。
+- `State.Devices` 每项包含 `Vid`、`Pid`、`Serial`、`BusId`、`Drive`、`Mode`、`ProfileMatches`、`Address`、`Rate`、`Ready`、`Issue`、`UndoAddress`、`UndoRate`。`ProfileMatches` 数组替代旧版 `ProfileId`，每项包含 `Source`、`Id` 和 `Index`，无匹配时为 `[]`。`UndoAddress` 为 `null` 时不可撤销，有地址但 `UndoRate` 为 `null` 时只撤销地址。
 - `set` 和 `undo` 的 `Changed` 表示是否实际写入。`Changed=true` 时请提示操作者卸载配置盘、重新插拔并核对目标。`RadioVerified` 始终为 `false`。
 - Linux 和 WSL 2 仅在 `State.Devices` 中列出已挂载配置盘，未挂载的设备信息见 `State.Warning`。`mount` 和 `unmount` 的 `Changed` 表示挂载状态是否改变。
-- `dap config --json` 返回 `Path`，`Changed` 表示是否创建了文件。配置路径和挂载命令的 `State` 为 `null`。
+- `dap config --json` 返回主配置 `Path`、各目录及用途 `Paths`、`Subscription`、`CacheSource`、`SyncedAt`、`LocalCount`、`SharedCount`。`Changed` 表示是否创建或迁移了文件。
+- `dap sync --json` 返回 `Source`、`Changes` 和 `DryRun`。`Changed` 表示实际更新了共享清单内容或来源，预览时恒为 `false`。配置、同步和挂载命令的 `State` 为 `null`。
 
 | 退出码 | 含义 |
 | --- | --- |
@@ -177,7 +203,8 @@ dap unmount --busid 1-2
 
 ## 本地数据
 
-- `~/.daplink-switch/config.toml` 保存手写的自定义 profile。
+- `~/.daplink-switch/config.toml` 保存订阅设置。升级时，旧版手写清单自动备份到同目录的 `config.toml.bak` 并迁入 `profiles/local.toml`。若目标或备份已存在，程序会保留文件并提示手动迁移。
+- `~/.daplink-switch/profiles/local.toml` 保存本地 profile，`shared.toml` 保存共享缓存，`profiles/backups/shared.toml` 仅保留上一个可回滚版本。
 - `~/.daplink-switch/backups/<VID>-<PID>-<序列号>-<Bus ID>/` 保存写入前的原始 `CONF.TXT`。文件名包含备份顺序、连接标记和操作前后的配置。
 
 Windows、各 WSL 发行版和其他系统使用各自的用户目录。卸载程序会保留这些文件。
