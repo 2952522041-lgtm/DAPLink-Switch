@@ -103,7 +103,10 @@ pub(super) enum Command {
     },
     /// 撤销该主机本次连接中的最近一次切换
     Undo(WriteArgs),
-    /// 终端界面，Tab 换主机，↑↓ 选择，Enter 应用
+    /// 终端界面，Tab 换主机，↑↓ 预览，Enter 应用
+    #[command(
+        after_help = "未连接主机时也可浏览 profile。每 2 秒自动检测，R 立即刷新。\n首次仅有一台时自动选中，断开后按 Tab 重新选择。U 撤销，Q 或 Esc 退出。"
+    )]
     Tui(Interactive),
     /// 挂载 Linux / WSL 2 配置盘
     #[cfg(target_os = "linux")]

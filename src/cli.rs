@@ -72,7 +72,7 @@ impl Options {
     }
 
     fn execute(&self, command: Command, home: PathBuf, host: &(dyn Host + Sync)) -> Result<u8> {
-        let e = &Engine { home, host };
+        let e = Engine { home, host };
         match command {
             Command::Version => {
                 unreachable!("version is printed before opening the device backend")
@@ -90,7 +90,7 @@ impl Options {
                 }
                 Ok(0)
             }
-            Command::Tui(target) => crate::tui::run(e, &target.filter),
+            Command::Tui(target) => crate::tui::run(e.home, host, &target.filter),
             #[cfg(target_os = "linux")]
             Command::Mount(ref m) | Command::Unmount(ref m) => {
                 use crate::linux::mount::{change, Action};
@@ -103,20 +103,20 @@ impl Options {
                 self.report(change(action, &m.filter, self.json)?, None)
             }
             Command::Status(query) => {
-                let state = e.state()?.select(&query.filter)?;
+                let state = e.query(&query.filter)?;
                 if !self.json {
-                    show(e, &state);
+                    show(&e, &state);
                 }
                 self.report(Outcome::note(""), Some(&state))
             }
-            Command::Set { id, args } => self.write(e, args, Some(id)),
-            Command::Undo(args) => self.write(e, args, None),
+            Command::Set { id, args } => self.write(&e, args, Some(id)),
+            Command::Undo(args) => self.write(&e, args, None),
         }
     }
 
     fn write(&self, e: &Engine, args: args::WriteArgs, id: Option<String>) -> Result<u8> {
         let filter = &args.query.filter;
-        let state = e.state()?.select(filter)?;
+        let state = e.query(filter)?;
         let d = match state.devices.as_slice() {
             [] => anyhow::bail!(
                 "未检测到 Horco V208 主机，请检查 USB 和配置盘。{}",
@@ -150,15 +150,9 @@ impl Options {
         } else {
             Action::Undo
         };
-        #[cfg(windows)]
-        let _gate = if !self.demo {
-            Some(crate::windows::lock()?)
-        } else {
-            None
-        };
-        let mut reply = e.switch(d, action)?;
+        let mut reply = e.switch(filter, d, action)?;
         let updated = if self.json {
-            match e.state().and_then(|s| s.select(filter)) {
+            match e.query(filter) {
                 Ok(s) => Some(s),
                 Err(err) => {
                     reply.message.push_str(&format!(" 未能刷新状态。{err:#}"));

@@ -209,6 +209,7 @@ mod tests {
         };
         let state = e.state()?;
         e.switch(
+            &crate::usb::Filter::default(),
             &state.devices[0],
             crate::engine::Action::Set(state.profiles[2].clone()),
         )?;

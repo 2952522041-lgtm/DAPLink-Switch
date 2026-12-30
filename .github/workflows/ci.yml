@@ -46,6 +46,13 @@ jobs:
       - run: cargo test --locked
       - run: cargo run --release --locked -- --demo set central --json
       - run: cargo run --release --locked -- --demo-multi set trident --busid 1-2 --expect-rate 500K --json
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: runner.os != 'Windows'
+        with:
+          enable-cache: false
+      - name: Exercise the TUI in a pseudo-terminal with simulated probes
+        if: runner.os != 'Windows'
+        run: uv run --no-project --python '>=3.11' tests/tui_smoke.py target/release/dap
       - name: Pass the tested Windows binary to the release workflow
         if: runner.os == 'Windows' && github.ref_type == 'tag'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

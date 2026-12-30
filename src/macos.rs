@@ -178,7 +178,7 @@ impl Host for System {
     }
     fn scan(&self) -> Result<Vec<Port>> {
         let mut ptr = null_mut();
-        // Single-threaded command. Copy all needed fields before the next getmntinfo call.
+        // Scans run serially. Copy all needed fields before the next getmntinfo call.
         let n = unsafe { libc::getmntinfo(&mut ptr, libc::MNT_NOWAIT) };
         ensure!(n > 0 && !ptr.is_null(), "macOS 无法枚举已挂载宗卷。");
         let mounts = unsafe { std::slice::from_raw_parts(ptr, n as usize) };

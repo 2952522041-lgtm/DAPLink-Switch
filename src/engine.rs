@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Serialize, Default, Debug, Clone)]
+#[derive(Serialize, Default, Debug, Clone, PartialEq)]
 #[serde(rename_all = "PascalCase")]
 pub struct Device {
     #[serde(flatten)]
@@ -40,7 +40,7 @@ impl Device {
     }
 }
 
-#[derive(Serialize, Default)]
+#[derive(Serialize, Default, PartialEq)]
 #[serde(rename_all = "PascalCase")]
 pub struct State {
     pub profiles: Vec<Profile>,
@@ -49,7 +49,7 @@ pub struct State {
 }
 
 impl State {
-    pub fn select(mut self, filter: &Filter) -> Result<Self> {
+    pub fn restrict(&mut self, filter: &Filter) -> Result<()> {
         if filter.active() {
             self.devices.retain(|d| filter.matches(&d.usb));
             ensure!(
@@ -59,7 +59,7 @@ impl State {
                 self.warning
             );
         }
-        Ok(self)
+        Ok(())
     }
 
     pub fn device(&self, selected: Option<&Usb>) -> Option<&Device> {
@@ -152,15 +152,29 @@ impl Engine<'_> {
         Ok(self.home.join("backups").join(usb.key()?))
     }
 
-    pub fn state(&self) -> Result<State> {
+    pub fn local_state(&self) -> State {
         let mut warning = String::new();
         let profiles = profiles::load(&self.home).unwrap_or_else(|e| {
             warning = format!("配置错误，已暂停应用 profile。{e:#} ");
             Vec::new()
         });
+        State {
+            profiles,
+            warning,
+            devices: Vec::new(),
+        }
+    }
+
+    pub fn query(&self, filter: &Filter) -> Result<State> {
+        let mut state = self.state()?;
+        state.restrict(filter)?;
+        Ok(state)
+    }
+
+    pub fn state(&self) -> Result<State> {
         let ports = self.host.scan()?;
-        warning.push_str(&self.host.mount_hint(&ports));
-        let mut devices = Vec::new();
+        let mut state = self.local_state();
+        state.warning.push_str(&self.host.mount_hint(&ports));
         for p in &ports {
             let mut d = Device {
                 usb: p.usb.clone(),
@@ -180,7 +194,7 @@ impl Engine<'_> {
                 d.address.clone_from(&cfg.address);
                 d.rate.clone_from(&cfg.rate);
                 d.profile_id =
-                    profiles::current(&profiles, &d.address, &d.rate).map(|p| p.id.clone());
+                    profiles::current(&state.profiles, &d.address, &d.rate).map(|p| p.id.clone());
                 let dir = self.backups(&p.usb)?;
                 ensure!(
                     ports.iter().filter(|x| x.usb == p.usb).count() == 1,
@@ -195,26 +209,35 @@ impl Engine<'_> {
             if let Err(e) = inspect {
                 d.issue = format!("{e:#}");
             }
-            devices.push(d);
+            state.devices.push(d);
         }
-        Ok(State {
-            profiles,
-            devices,
-            warning,
-        })
+        Ok(state)
     }
 
-    fn confirm(&self, p: &Port) -> Result<()> {
+    fn confirm(&self, p: &Port, filter: &Filter) -> Result<()> {
         let ports = self.host.scan()?;
-        let mut matches = ports.iter().filter(|x| x.usb == p.usb);
+        // A newly attached probe can make a previously unique selector ambiguous.
+        let mut matches = ports.iter().filter(|candidate| {
+            if filter.active() {
+                filter.matches(&candidate.usb)
+            } else {
+                candidate.usb == p.usb
+            }
+        });
         ensure!(
             matches.next() == Some(p) && matches.next().is_none() && !p.readonly,
-            "探针身份或挂载盘已变化，已停止操作。请重新检测。"
+            "探针身份、筛选结果或挂载盘已变化，已停止操作。请重新检测。"
         );
         p.verify_marker()
     }
 
-    pub fn switch(&self, d: &Device, action: Action) -> Result<Outcome> {
+    pub fn switch(&self, filter: &Filter, d: &Device, action: Action) -> Result<Outcome> {
+        #[cfg(windows)]
+        let _gate = if self.host.is_demo() {
+            None
+        } else {
+            Some(crate::windows::lock()?)
+        };
         let p = &d.port;
         ensure!(
             d.ready && p.usb == d.usb && !p.readonly,
@@ -223,7 +246,7 @@ impl Engine<'_> {
         );
         let dir = self.backups(&p.usb)?;
         let _lock = files::session_lock(&self.home)?;
-        self.confirm(p)?;
+        self.confirm(p, filter)?;
         let old = p.bytes()?;
         let cfg = config::parse(&old)?;
         ensure!(
@@ -260,10 +283,10 @@ impl Engine<'_> {
             )));
         }
         let mut file = files::locked_conf(p)?;
-        self.confirm(p)?;
+        self.confirm(p, filter)?;
         ensure!(files::read_fd(&mut file, 4096)? == old, "配置已变化。");
         let backup = files::backup(&dir, connection, &cfg, address, rate, &old)?;
-        self.confirm(p)?;
+        self.confirm(p, filter)?;
         ensure!(
             files::read_fd(&mut file, 4096)? == old,
             "备份后配置发生变化。"
@@ -295,7 +318,7 @@ impl Engine<'_> {
             }
             file.sync_all()?;
             drop(file);
-            self.confirm(p)?;
+            self.confirm(p, filter)?;
             ensure!(p.bytes()? == expected, "关闭文件后回读不一致。");
             Ok(())
         })()
