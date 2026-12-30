@@ -1,0 +1,18 @@
+# DAPLink Switch {tag} · {platform}
+
+完整解压后，在本目录打开终端，运行 `{command} tui --demo` 即可离线试用。无需安装 Rust。
+
+| 命令 | 作用 |
+| --- | --- |
+| `{command} status` | 查看主机序列号和已保存的地址 |
+| `{command} tui` | 打开终端界面 |
+| `{command} central` | 切换到 Central |
+| `{command} undo` | 撤销上次切换 |
+
+切换前停止调试、烧录和串口通信。**切换或撤销后，看到「已写入并校验」再手动重新插拔电脑端的 DAPLink。** Linux、macOS 和 WSL 原生模式下，先卸载或弹出配置盘。烧录前请核对实际连接的板卡。
+
+- Windows 可双击 `DAPLinkSwitch.exe` 打开桌面版。两个 Windows 程序均未签名。
+- Linux 便携包内嵌同版本的 Windows x64 命令行程序，供 WSL 互操作使用。
+- macOS 通用版支持 Apple 芯片和 Intel，使用临时签名，未经 Apple 公证。
+
+[命令与平台参考](docs/reference.md) · [版本与提交](VERSION.txt) · [第三方声明](docs/THIRD-PARTY-NOTICES.txt)
