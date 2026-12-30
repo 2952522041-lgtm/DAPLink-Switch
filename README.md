@@ -11,7 +11,7 @@
 ## 安装
 
 > [!NOTE]
-> 下面的 ZIP 和 `--tag v2.2.0` 安装的是[已发布版本](https://github.com/trident-rm/DAPLink-Switch/blob/v2.2.0/docs/reference.md#usb-与平台)，该版本在 WSL 中默认调用 Windows 程序。下面的挂载命令需要当前源码。新版统一将预设和备份保存在 `~/.daplink-switch/`，升级时请按需[手动迁移数据](docs/reference.md#本地数据)。
+> 从 v3.0.0 起，WSL 2 直接使用 Linux 版。请先[转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)，并从旧脚本中移除 `--native` 或 `-n`。各平台统一将预设和备份保存在 `~/.daplink-switch/`，升级时请按需[手动迁移数据](docs/reference.md#本地数据)。
 
 ### 方法一
 
@@ -22,7 +22,7 @@
 也可以用 Cargo 安装。
 
 ```sh
-cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v2.2.0 --locked --config net.git-fetch-with-cli=true
+cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v3.0.0 --locked --config net.git-fetch-with-cli=true
 ```
 
 ### 方法三

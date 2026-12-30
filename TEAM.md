@@ -66,19 +66,19 @@ pwsh -NoProfile -File tests/windows-launch.ps1 -Path dist/DAPLinkSwitch.exe
 
 ### 在本地准备并推送标签
 
-以 `2.2.1` 为例，实际操作时替换为要发布的新版本。
+以 `3.0.0` 为例，实际操作时替换为要发布的新版本。
 
-1. 将 `Cargo.toml` 中的 `[package].version` 改为 `2.2.1`，运行 `cargo check` 同步 `Cargo.lock`。检查锁文件差异，避免带入无关的依赖升级。
-2. 将 [README](README.md) 的发布页链接、链接文字和 Cargo 安装示例同步到 `v2.2.1`。首次发布挂载命令时，移除安装段中仅当前源码支持这些命令的提示，保留旧数据迁移链接。完成[本地检查](#构建与审查)并核对改动。
+1. 将 `Cargo.toml` 中的 `[package].version` 改为 `3.0.0`，运行 `cargo check` 同步 `Cargo.lock`。检查锁文件差异，避免带入无关的依赖升级。
+2. 将 [README](README.md) 的 Cargo 安装示例同步到 `--tag v3.0.0`，按需更新升级说明。ZIP 下载链接始终指向最新正式版。完成[本地检查](#构建与审查)并核对改动。
 3. 用下列命令预检标签、提交版本变更并对该提交打标签。确认 `git status --short` 输出为空后再推送。
 
 ```sh
-uv run --no-project scripts/release.py check v2.2.1
+uv run --no-project scripts/release.py check v3.0.0
 git add Cargo.toml Cargo.lock README.md
-git commit -m "release: prepare v2.2.1"
+git commit -m "release: prepare v3.0.0"
 git status --short
-git tag v2.2.1 HEAD
-git push origin refs/tags/v2.2.1
+git tag v3.0.0 HEAD
+git push origin refs/tags/v3.0.0
 ```
 
 ### 自动检查与发布
