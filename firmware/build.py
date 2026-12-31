@@ -1,4 +1,4 @@
-"""Build local Horco images from an exact pair of vendor binaries. Never flash."""
+"""Build Horco firmware from three matching vendor images without flashing a device."""
 import argparse
 import hashlib
 import json
@@ -10,9 +10,9 @@ import tempfile
 
 from elftools.elf.elffile import ELFFile
 
+from firmware import OUTPUT, PROTOCOL_VERSION, ROOT
+
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
-BUILD = 2
 DIGESTS = {
     "V208_APP.bin": "4544d2fc513b899c153d1307d9f490d44b359ba9670d613dbf1a55807dc6aad2",
     "V208_IAP_APP.bin": "0b0af149e1f3490856b700fbf2b904b5816a1338e81bd5b6c5f0205d51342e79",
@@ -58,7 +58,7 @@ def compile_extension(chip, origin, work):
     flags = ["clang", "--target=riscv32-unknown-elf", "-march=rv32imac_zicsr_zifencei",
              "-mabi=ilp32", "-msmall-data-limit=0", "-mno-relax", "-ffreestanding",
              "-fno-builtin", "-fno-stack-protector", "-Oz", "-Wall", "-Wextra",
-             "-Werror", f"-DCHIP={chip}", f"-DVERSION={BUILD}", "-c"]
+             "-Werror", f"-DCHIP={chip}", f"-DVERSION={PROTOCOL_VERSION}", "-c"]
     for src, dst in (("control.c", obj), ("entry.S", asm)):
         subprocess.run([*flags, HERE / src, "-o", dst], check=True)
     script = work / "layout.ld"
@@ -115,7 +115,7 @@ def extend(chip, source):
         return struct.pack("<I", (imm << 20) | 0x10113)
     replace(site, sp(offset), sp(offset - 128))
     desc = 0x1566c if chip == 208 else 0x8ae8
-    replace(desc + 12, b"\x00\x01", bytes([BUILD, 0x41]))
+    replace(desc + 12, b"\x00\x01", bytes([PROTOCOL_VERSION, 0x41]))
     return bytes(out), symbols
 
 
@@ -138,15 +138,27 @@ def build(folder, destination):
         with tempfile.NamedTemporaryFile(dir=target, delete=False) as file:
             file.write(data)
         Path(file.name).replace(target / name)
-    report = {"version": BUILD, "input_sha256": DIGESTS,
+    report = {"version": PROTOCOL_VERSION, "input_sha256": DIGESTS,
               "sha256": {k: sha(v) for k, v in images.items()}, "208": s208, "305": s305}
     (target / "manifest.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, default=ROOT / "refrence" / "固件")
-    parser.add_argument("--out", type=Path, default=ROOT / "data" / "B")
+    parser.add_argument("--input", type=Path, default=ROOT / "refrence" / "固件",
+                        help="vendor images (default: refrence/固件/)")
+    parser.add_argument("--out", type=Path, default=OUTPUT,
+                        help="output directory (default: data/)")
     args = parser.parse_args()
-    print(build(args.input, args.out)["sha256"])
+    try:
+        report = build(args.input, args.out)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    print(f"Built firmware in {args.out}")
+    for name, digest in report["sha256"].items():
+        print(f"{digest}  {name}")
+
+
+if __name__ == "__main__":
+    main()

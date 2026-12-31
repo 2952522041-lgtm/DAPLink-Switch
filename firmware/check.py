@@ -1,22 +1,15 @@
 """Execute generated firmware in RAM, never open a USB device."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
 import struct
-import sys
 
 import unicorn as uc
 from unicorn import riscv_const as rv
 
-folder = Path(sys.argv[1])
-manifest = json.loads((folder / "manifest.json").read_text())
-version = manifest["version"]
-assert __debug__, "run without -O"
-if not __debug__:
-    raise SystemExit("run without -O")
-for name, digest in manifest["sha256"].items():
-    assert hashlib.sha256((folder / name).read_bytes()).hexdigest() == digest
-assert (folder / "V208_IAP_APP.bin").read_bytes()[8192:] == (folder / "V208_APP.bin").read_bytes()
+from firmware import OUTPUT, PROTOCOL_VERSION
+from firmware.build import DIGESTS
 
 END = 0x1ff00
 MAGIC = b"\x9dDS1"
@@ -26,15 +19,34 @@ NEW = 0x12345678
 TOKEN = 0x1234
 
 
+def load_images(folder):
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    if manifest["version"] != PROTOCOL_VERSION:
+        raise ValueError("unsupported firmware version")
+    hashes = manifest["sha256"]
+    if (manifest["input_sha256"] != DIGESTS or not isinstance(hashes, dict)
+            or hashes.keys() != DIGESTS.keys()):
+        raise ValueError("unexpected firmware image set")
+    images = {}
+    for name, digest in hashes.items():
+        data = (folder / name).read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f"SHA-256 mismatch: {name}")
+        images[name] = data
+    if images["V208_IAP_APP.bin"][8192:] != images["V208_APP.bin"]:
+        raise ValueError("inconsistent V208 images")
+    return {208: (manifest["208"], images["V208_IAP_APP.bin"]),
+            305: (manifest["305"], images["V305_APP.bin"])}
+
+
 def frame(op=1, addr=NEW, token=TOKEN, rate=0x30):
-    return MAGIC + bytes([version, op, 2, rate]) + struct.pack("<II", addr, token)
+    return MAGIC + bytes([PROTOCOL_VERSION, op, 2, rate]) + struct.pack("<II", addr, token)
 
 
 class Core:
-    def __init__(self, chip, hs=False):
+    def __init__(self, images, chip, hs=False):
         self.fs = chip == 208
-        self.syms = manifest[str(chip)]
-        self.rom = (folder / ("V208_IAP_APP.bin" if self.fs else "V305_APP.bin")).read_bytes()
+        self.syms, self.rom = images[chip]
         self.u = uc.Uc(uc.UC_ARCH_RISCV, uc.UC_MODE_RISCV32)
         self.irq = 0x88
         self.u.mem_map(0, 0x20000, uc.UC_PROT_READ | uc.UC_PROT_EXEC)
@@ -192,11 +204,11 @@ class Core:
         return bytes(self.u.mem_read(start, 16))
 
 
-def spi_exchange():
+def spi_exchange(images):
     # Run the stock message encoders and parsers, substituting memory copies
     # only for the DMA transfer. Try both receive alignments of the V208.
     for pad in (b"", b"\x00"):
-        radio, bridge = Core(208, True), Core(305)
+        radio, bridge = Core(images, 208, True), Core(images, 305)
         radio.run(0x8a78, 0x8c10)
         hello = bytes(radio.u.mem_read(0x20001e38, 21))
         assert hello[:5] == bytes([32, 21, 1, 16, 16])
@@ -221,16 +233,16 @@ def spi_exchange():
     print("PASS: HS startup report and management over SPI framing, both DMA alignments")
 
 
-def pair():
-    radio, bridge = Core(208, True), Core(305)
+def pair(images):
+    radio, bridge = Core(images, 208, True), Core(images, 305)
     assert bridge.control(frame()) is None
     bridge.recv(radio.queued())
     assert bridge.control() == REPLY + frame(0, OLD, 0)[4:]
     return radio, bridge
 
 
-def restart():
-    fs = Core(208)
+def restart(images):
+    fs = Core(images, 208)
     assert fs.control() == REPLY + frame(0, OLD, 0)[4:]
     for data in (bytes(16), frame(99), frame(addr=0), frame(token=0)):
         assert fs.control(data) is None
@@ -240,7 +252,7 @@ def restart():
     assert fs.control()[5] == 1
     fs.w(fs.clock, 120000)
     fs.service(True)
-    radio, bridge = pair()
+    radio, bridge = pair(images)
     assert bridge.control(frame()) == b""
     bridge.service()
     assert bridge.control()[5] == 4
@@ -253,7 +265,7 @@ def restart():
         core.service()
         core.w(core.clock, delay)
         core.service(True)
-    _, bridge = pair()
+    _, bridge = pair(images)
     assert bridge.control(frame()) == b""
     bridge.service()
     bridge.w(bridge.clock, 1500001)
@@ -262,15 +274,15 @@ def restart():
     print("PASS: FS and HS USB dispatcher, version handshake, invalid/busy requests, reset order and timeout")
 
 
-def hot():
+def hot(images):
     for rate in (0, 0x10, 0x20, 0x30):
-        radio = Core(208)
+        radio = Core(images, 208)
         radio.w(radio.conf+1, rate, 1)
         assert radio.control(frame(2, rate=rate)) == b""
         radio.service()
         assert radio.r(0x40024108) == NEW and radio.control()[5:8] == bytes([2, 2, rate])
     for hs in (False, True):
-        radio, host = pair() if hs else (Core(208), None)
+        radio, host = pair(images) if hs else (Core(images, 208), None)
         host = host or radio
         assert host.control(frame(2, rate=0x10)) is None
         assert host.control(frame(2)[:6] + b"\x01" + frame(2)[7:]) is None
@@ -319,8 +331,21 @@ def hot():
     print("PASS: repeated FS/HS address changes, RF registers, stale replies, RX failure fallback")
 
 
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path, nargs="?", default=OUTPUT,
+                        help="directory containing manifest.json and the images (default: data/)")
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error("run without -O")
+    try:
+        images = load_images(args.folder)
+    except (OSError, ValueError, KeyError) as error:
+        parser.error(f"{error}. Run build-fw first and check the output directory.")
+    restart(images)
+    spi_exchange(images)
+    hot(images)
+
+
 if __name__ == "__main__":
-    restart()
-    spi_exchange()
-    if version == 2:
-        hot()
+    main()
