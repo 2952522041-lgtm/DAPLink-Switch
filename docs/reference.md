@@ -2,7 +2,7 @@
 
 [返回 README](../README.md)
 
-本分支的 Windows 配套固件可自动应用配置，详见[固件说明](../firmware/README.md)。下文的手动插拔要求适用于原厂固件和其他平台。JSON 的 `ReplugRequired` 表示仍需插拔，`RadioVerified` 不会因固件确认而变为真。
+Windows、Linux 和 macOS 均支持[配套固件](../firmware/README.md)的无线热切换和软件重启。原厂固件、接口不可用或未确认自动生效时，按提示手动插拔。JSON 的 `ReplugRequired` 表示仍需插拔，`RadioVerified` 不会因固件确认而变为真。
 
 ## 帮助与终端输出
 
@@ -136,7 +136,7 @@ dap undo --busid 1-1
 
 `dap undo` 仅在**同一次 USB 连接中**可用。当前模式和地址须与最近写入结果一致，撤销后恢复原模式和地址。固定速率操作还会核对和恢复速率，`keep` 操作保留当前速率。原 profile 被删除或修改后，仍可按备份撤销。重新插拔、换口或无法辨认连接时，保留原始备份供手动检查，停用对应的撤销记录。
 
-**切换或撤销实际写入并校验成功后，按平台要求卸载或弹出配置盘，再手动重新插拔烧录器主机，配置才会生效。** 终端中的「模式」显示 `CONF.TXT` 的值。重新上电后请核对实际连接的目标板。
+切换或撤销实际写入并校验成功后，程序尝试自动应用。热切换成功后仍可撤销，软件重启会结束本次连接。**若提示手动插拔，先按平台要求卸载或弹出仍挂载的配置盘，再重新插拔烧录器主机。** 终端中的「模式」显示 `CONF.TXT` 的值。烧录前请核对实际连接的目标板。
 
 ## 交互界面
 
@@ -144,7 +144,7 @@ dap undo --busid 1-1
 
 - 上方每台烧录器主机占一行。`›` 标出当前选择。用方向键选择配置后，对照「当前」与「目标」的模式、地址和速率。目标为 `keep` 时显示设备原速率，空间足够时会标注「保持」。
 - 下方列出共享与本地 profile。「当前」标出所有实读匹配项，`›` 标出正在浏览的一行。`2 / 12` 表示光标位于 12 项中的第 2 项。长列表随光标滚动。
-- 底部显示操作结果和快捷键。亮青色突出选中行和建议的下一步，绿色标出当前值。写入并校验成功后，黄色提示条提醒手动重新插拔。提示按设备分别显示，浏览和刷新时保留，断开或重连后清除。关闭颜色后仍可通过文字和光标核对。
+- 底部显示操作结果和快捷键。亮青色突出选中行和建议的下一步，绿色标出当前值。需要手动重新插拔时显示黄色提示条。提示按设备分别显示，浏览和刷新时保留，断开或重连后清除。关闭颜色后仍可通过文字和光标核对。
 
 | 按键 | 操作 |
 | --- | --- |
@@ -178,7 +178,7 @@ dap --demo-multi set central --busid 1-2 --expect 1af12ab4 --expect-rate 500K --
 - `State.Profiles` 每项包含 `Id`、`Name`、`Description`、`Address`、`Rate`、`Source` 和 `Index`。`Source` 取 `local` 或 `shared`，替代旧版 `BuiltIn`。`Index` 是从 1 开始的文件内位置，只在本次读取中有效。
 - `State.Devices` 每项包含 `Vid`、`Pid`、`Serial`、`BusId`、`Drive`、`Mode`、`ProfileMatches`、`Address`、`Rate`、`Ready`、`Issue`、`UndoMode`、`UndoAddress`、`UndoRate`。`ProfileMatches` 数组替代旧版 `ProfileId`，每项包含 `Source`、`Id` 和 `Index`。无匹配或模式为 `usb`、`slave` 时返回 `[]`。
 - `UndoMode` 和 `UndoAddress` 给出撤销后恢复的模式和地址。两者为 `null` 时不可撤销。可撤销但 `UndoRate` 为 `null` 时保留当前速率。
-- `set` 和 `undo` 的 `Changed` 表示是否实际写入，包括只改模式。实机写入成功时 `Message` 包含插拔提示，请提醒操作者按平台要求卸载或弹出配置盘、重新插拔并核对目标。`RadioVerified` 始终为 `false`。
+- `set` 和 `undo` 的 `Changed` 表示是否实际写入，包括只改模式。`ReplugRequired=true` 时提醒操作者按 `Message` 手动插拔。`Changed=false` 表示本次没有写入，也不会再次请求生效。`RadioVerified` 始终为 `false`，烧录前须独立核对目标。
 - Linux 和 WSL 2 仅在 `State.Devices` 中列出已挂载配置盘，未挂载的设备信息见 `State.Warning`。`mount` 和 `unmount` 的 `Changed` 表示挂载状态是否改变。
 - `dap config --json` 返回主配置 `Path`、各目录及用途 `Paths`、`Subscription`、`CacheSource`、`UpdateMethod`、`SyncedAt`、`LocalCount`、`SharedCount`。`Changed` 表示是否创建或迁移了文件。
 - `UpdateMethod` 区分 `github` 和 `manual`，`SyncedAt` 保存最近一次成功更新的 UTC 时间。没有更新记录时两者均为 `null`。`dap status --json` 的 `State` 也包含这两项。
@@ -193,10 +193,10 @@ dap --demo-multi set central --busid 1-2 --expect 1af12ab4 --expect-rate 500K --
 
 | 环境 | 配置 |
 | --- | --- |
-| Windows | 写入校验完成后手动重新插拔烧录器主机，无需管理员权限 |
+| Windows | 自动应用需要探针自带的 WinUSB 接口，通常无需管理员权限 |
 | WSL 2 | 安装 Linux 版，先转发 USB，再检查配置盘。设备仍归 Windows 使用时，可在 Windows 中直接运行 `dap.exe` |
-| Linux | 接入设备，检查 FAT 配置盘是否已挂载并可读写 |
-| macOS | 配置盘需挂载到 `/Volumes` 下并可读写。完成写入后先弹出配置盘，再手动重新插拔烧录器主机 |
+| Linux | FAT 配置盘需已挂载并可读写，自动应用还需要对应 USB 设备的读写权限 |
+| macOS | 配置盘需挂载到 `/Volumes` 下并可读写，允许访问 USB 配件。手动插拔前先弹出配置盘 |
 
 另见[硬件配置说明](https://oshwhub.com/ylj2000/dap_v208_v305_open)。
 
@@ -221,7 +221,9 @@ usbipd list
 
 1. 用 `dap status` 查看设备。若已挂载，直接使用。若尚未挂载，运行 `dap mount`。查询、TUI 刷新和切换都不会自动挂载或提权。
 2. 用 `dap status` 核对烧录器主机。TUI 已打开时可以在另一个终端挂载，等待自动检测或按 R 刷新。停止调试、烧录和串口通信后再切换。
-3. 看到「已写入并校验」后运行 `dap unmount`，成功后手动重新插拔烧录器主机。由桌面环境或其他工具挂载的盘，使用原工具卸载。卸载失败时检查是否有进程正在使用配置盘。
+3. 若提示手动插拔且配置盘仍挂载，运行 `dap unmount`，成功后手动重新插拔烧录器主机。由桌面环境或其他工具挂载的盘，使用原工具卸载。卸载失败时检查是否有进程正在使用配置盘。
+
+配套固件主动重启前会先卸载配置盘。专用挂载点使用与 `dap mount` 相同的命令，普通用户只尝试非交互的 `sudo -n`。桌面挂载调用 `udisksctl`，重启后等待桌面重新挂载。权限不足或设备忙时不会强制卸载。若未恢复挂载，请再次检查 `dap status`，必要时运行 `dap mount`。
 
 `mount` 和 `unmount` 使用[同一组筛选条件](#设备识别与筛选)，候选范围包含已挂载和未挂载的配置盘。以下用 `1-2` 举例，请替换为本机的实际 Bus ID。
 

@@ -19,7 +19,7 @@
 
 运行 `{command} tui --demo-multi` 可以用两台模拟烧录器主机练习。命令行可按本机 USB 位置选择设备，例如 `{command} set central --busid 1-2`，请替换实际位置。
 
-切换前停止调试、烧录和串口通信。**应用 profile 会把 `usb` 或 `slave` 改为 `master`，即使地址和速率已匹配。** 切换或撤销写入后，看到「已写入并校验」和插拔提示，请手动重新插拔烧录器主机，配置才会生效。Linux、WSL 2 和 macOS 先卸载或弹出配置盘。烧录前请核对实际连接的板卡。
+切换前停止调试、烧录和串口通信。**应用 profile 会把 `usb` 或 `slave` 改为 `master`，即使地址和速率已匹配。** Windows、Linux 和 macOS 均可使用[配套固件](firmware/README.md)自动应用配置。若提示手动插拔，请重新插拔烧录器主机。Linux、WSL 2 和 macOS 先卸载或弹出仍挂载的配置盘。烧录前请核对实际连接的板卡。
 
 - Windows 可双击 `dap.exe` 进入终端界面。程序未签名。
 - WSL 2 使用 Linux 包，先按[转发说明](docs/reference.md#wsl-2-转发-usb-设备)用 `usbipd` 转发 USB 设备，无需另装 Windows 版。

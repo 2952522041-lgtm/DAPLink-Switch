@@ -100,6 +100,35 @@ fn key(dev: u64) -> String {
 }
 
 #[test]
+fn restart_only_restores_a_unique_unmounted_new_connection() -> Result<()> {
+    let f = Fixture::new()?;
+    f.add("1-2", "sdb", f.dev + 1, SN)?;
+    let v = f.volumes();
+    let mut disks = candidates(&f.sys)?;
+    let old = Port {
+        usb: disks[0].usb.clone(),
+        connection: Some("before".into()),
+        root: f.managed(),
+        ..Default::default()
+    };
+    assert_eq!(v.root(&old.usb, UID)?, old.root);
+    assert_ne!(v.root(&old.usb, UID + 1)?, old.root);
+    disks[1].connection = Some("other port".into());
+    assert_eq!(v.restart_disk(&old, &disks[1..])?, None);
+    assert_eq!(v.restart_disk(&old, &disks)?, None);
+    disks[0].connection = old.connection.clone();
+    assert_eq!(v.restart_disk(&old, &disks)?, None);
+    disks[0].connection = Some("after".into());
+    assert_eq!(v.restart_disk(&old, &disks)?, Some(disks[0].clone()));
+    disks.push(disks[0].clone());
+    assert!(v.restart_disk(&old, &disks).is_err());
+    disks.pop();
+    f.mounted(&old.root)?;
+    assert_eq!(v.restart_disk(&old, &disks)?, None);
+    Ok(())
+}
+
+#[test]
 fn select_whole_disk_or_unique_partition_by_usb_serial() -> Result<()> {
     let f = Fixture::new()?;
     assert_eq!(select(&candidates(&f.sys)?, &Filter::default())?.dev, f.dev);

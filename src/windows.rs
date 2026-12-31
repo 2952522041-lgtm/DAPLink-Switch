@@ -2,6 +2,7 @@
 mod control;
 use crate::{engine::Host, files::Port, usb::Usb};
 use anyhow::{ensure, Context, Result};
+pub(crate) use control::Channel;
 use std::collections::HashMap;
 use std::io;
 use std::mem::size_of;
@@ -260,7 +261,7 @@ impl Host for System {
         previous: &crate::config::Config,
         expected: &[u8],
     ) -> Result<Option<String>> {
-        control::activate(port, previous, expected)
+        crate::control::activate(port, previous, expected)
     }
 
     fn label(&self) -> &'static str {

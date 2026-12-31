@@ -1,6 +1,11 @@
-//! Explicit Linux volume management. Discovery and status never invoke sudo.
+//! Linux volume management. Discovery and status never invoke sudo.
 use super::{block, device_number, mounts, Block, Mount, MOUNTINFO, SYS_BLOCK};
-use crate::{config, engine::Outcome, files::Port, usb::Filter};
+use crate::{
+    config,
+    engine::Outcome,
+    files::Port,
+    usb::{Filter, Usb},
+};
 use anyhow::{bail, ensure, Context, Result};
 use std::{
     fs,
@@ -88,7 +93,36 @@ struct Volumes<'a> {
     run: &'a Path,
 }
 
+fn system() -> Volumes<'static> {
+    Volumes {
+        sys: Path::new(SYS_BLOCK),
+        table: Path::new(MOUNTINFO),
+        run: Path::new("/run"),
+    }
+}
+
 impl Volumes<'_> {
+    fn restart_disk(&self, old: &Port, disks: &[Block]) -> Result<Option<Block>> {
+        if !disks.iter().any(|d| d.usb == old.usb) {
+            return Ok(None);
+        }
+        let disk = select(disks, &exact(&old.usb))?;
+        if old.connection.is_none()
+            || disk.connection.is_none()
+            || disk.connection == old.connection
+            || self.lookup(&disk, &old.root)?.is_some()
+        {
+            return Ok(None);
+        }
+        Ok(Some(disk))
+    }
+
+    fn root(&self, usb: &Usb, uid: u32) -> Result<PathBuf> {
+        Ok(self
+            .run
+            .join(format!("daplink-switch-{uid}-{}", usb.key()?)))
+    }
+
     fn lookup(&self, disk: &Block, root: &Path) -> Result<Option<Mount>> {
         let table = fs::read(self.table).context("无法读取 Linux 挂载信息。")?;
         let mut entries = mounts(&table).filter(|m| m.dev == disk.dev || m.root == root);
@@ -127,8 +161,7 @@ impl Volumes<'_> {
     ) -> Result<Outcome> {
         let disk = select(&candidates(self.sys)?, filter)?;
         let sn = &disk.usb;
-        let key = disk.usb.key()?;
-        let root = self.run.join(format!("daplink-switch-{uid}-{key}"));
+        let root = self.root(&disk.usb, uid)?;
         let current = self.lookup(&disk, &root)?;
         if let Some(m) = current {
             if action == Action::Mount {
@@ -243,11 +276,16 @@ fn command(
 }
 
 pub fn change(action: Action, filter: &Filter, json: bool) -> Result<Outcome> {
-    let volumes = Volumes {
-        sys: Path::new(SYS_BLOCK),
-        table: Path::new(MOUNTINFO),
-        run: Path::new("/run"),
-    };
+    change_checked(action, filter, json, None)
+}
+
+fn change_checked(
+    action: Action,
+    filter: &Filter,
+    json: bool,
+    expected: Option<&Block>,
+) -> Result<Outcome> {
+    let volumes = system();
     // SAFETY: these calls only return the calling user's numeric IDs.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     let interactive = !json
@@ -256,7 +294,8 @@ pub fn change(action: Action, filter: &Filter, json: bool) -> Result<Outcome> {
         && io::stderr().is_terminal();
     volumes.change(action, filter, uid, |op, disk, root| {
         ensure!(
-            block(volumes.sys, disk.dev).as_ref() == Some(disk),
+            expected.is_none_or(|d| d == disk)
+                && block(volumes.sys, disk.dev).as_ref() == Some(disk),
             "设备已变化，请重新检测。"
         );
         let device = source(disk)?;
@@ -292,6 +331,79 @@ pub fn change(action: Action, filter: &Filter, json: bool) -> Result<Outcome> {
         );
         Ok(())
     })
+}
+
+fn exact(usb: &Usb) -> Filter {
+    Filter {
+        vid: Some(usb.vid.clone()),
+        pid: Some(usb.pid.clone()),
+        serial: Some(usb.serial.clone()),
+        bus_id: Some(usb.bus_id.clone()),
+    }
+}
+
+// A reset removes the storage interface. Release only the verified volume,
+// never force an unmount or prompt for credentials inside the TUI.
+pub(crate) fn unmount_for_restart(port: &Port) -> Result<()> {
+    let volumes = system();
+    let filter = exact(&port.usb);
+    let disk = select(&candidates(volumes.sys)?, &filter)?;
+    let mounted = volumes
+        .lookup(&disk, &port.root)?
+        .context("配置盘已卸载。")?;
+    ensure!(
+        mounted.port(volumes.sys).as_ref() == Some(port),
+        "配置盘已变化。"
+    );
+    if port.root == volumes.root(&port.usb, unsafe { libc::getuid() })? {
+        change_checked(Action::Unmount, &filter, true, Some(&disk))?;
+    } else {
+        // Desktop mount. Ask UDisks under the caller's own permissions.
+        let output = Command::new("/usr/bin/udisksctl")
+            .args(["unmount", "--no-user-interaction", "--block-device"])
+            .arg(source(&disk)?)
+            .output()
+            .context("无法用 udisksctl 卸载桌面配置盘。")?;
+        ensure!(
+            output.status.success(),
+            "无法卸载配置盘，请检查权限和文件占用。"
+        );
+    }
+    ensure!(
+        block(volumes.sys, disk.dev).as_ref() == Some(&disk)
+            && volumes.lookup(&disk, &port.root)?.is_none(),
+        "卸载后无法确认 USB 连接或配置盘状态。"
+    );
+    Ok(())
+}
+
+// The desktop handles its own automounts. A dedicated dap mount needs to be
+// restored explicitly, only once a new USB connection has a usable block node.
+pub(crate) fn restore_after_restart(old: &Port) -> Result<()> {
+    let volumes = system();
+    if old.root != volumes.root(&old.usb, unsafe { libc::getuid() })? {
+        return Ok(());
+    }
+    let Some(disk) = volumes.restart_disk(old, &candidates(volumes.sys)?)? else {
+        return Ok(());
+    };
+    if source(&disk).is_err() {
+        return Ok(());
+    }
+    let parent = super::usb_parent(&disk.path).context("无法确认重启后的 USB 父设备。")?;
+    let info = nusb::DeviceInfo::from_sysfs_path(parent)?;
+    ensure!(
+        crate::control::matches_firmware(
+            old,
+            info.vendor_id(),
+            info.product_id(),
+            info.device_version()
+        ),
+        "重启后未识别到配套固件，已取消自动挂载。"
+    );
+    change_checked(Action::Mount, &exact(&old.usb), true, Some(&disk))
+        .context("重启后未能恢复挂载，请运行 dap mount 并核对配置。")?;
+    Ok(())
 }
 
 #[cfg(test)]

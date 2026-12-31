@@ -99,7 +99,7 @@ static int accept(const Message *m) {
     return 0;
 }
 
-// CherryUSB vendor callback. The interface in wIndex is WinUSB MI_00.
+// CherryUSB vendor callback. wIndex selects interface 0 on all hosts.
 int control(unsigned bus, const uint8_t *setup, uint8_t **data, uint32_t *len) {
     if (bus || setup[1] != 0xd7 || setup[2] != 0x44 || setup[3] != 0x53 ||
         setup[4] || setup[5] || setup[6] != sizeof(Message) || setup[7])

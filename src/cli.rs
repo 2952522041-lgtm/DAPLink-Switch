@@ -174,7 +174,7 @@ fn show(e: &Engine, state: &State) {
     let note = if e.host.is_demo() {
         "不会访问 USB"
     } else {
-        "Windows 配套固件可自动生效，其他情况请按提示重新插拔"
+        "配套固件可自动生效，其他情况请按提示重新插拔"
     };
     println!(
         "{HEADING}DAPLink{HEADING:#}  ·  {}  ·  {note}\n",
