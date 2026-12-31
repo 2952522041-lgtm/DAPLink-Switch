@@ -15,7 +15,9 @@ Windows、Linux 和 macOS 均可配合 [B 版主机固件](firmware/README.md) �
 ## 安装
 
 > [!NOTE]
-> 本文介绍当前源码。已发布的 v3.1.0 尚未包含单台重连自动选中和三种模式下的配置写入。要试用这些功能，请按方法三安装。WSL 2 使用 Linux 版，先[转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)。各平台共用同一种 [TOML 配置格式](docs/reference.md#自定义-profile)。
+> 免插拔功能需要按方法三从本分支源码安装，已发布的 v3.2.0 不含该功能。安装后运行 `dap --version` 核对版本。WSL 2 使用 Linux 版，先[转发 USB 设备](docs/reference.md#wsl-2-转发-usb-设备)。各平台共用同一种 [TOML 配置格式](docs/reference.md#自定义-profile)。
+
+**从 v3.2.0 起**，用 `dap set` 或 TUI 应用 profile 时，即使地址和速率已匹配，也会将 `usb` 或 `slave` 切换为 `master`。同一次 USB 连接内可运行 `dap undo` 或在 TUI 按 **U** 恢复原模式。软件重启或重新插拔后，旧连接的撤销记录失效。
 
 **从 v3.0.x 升级**时，请先运行 `dap sync` 获取团队配置。使用 JSON 的脚本需将 `BuiltIn` 改为读取 `Source`，将 `ProfileId` 改为读取 `ProfileMatches` 数组。详见[脚本迁移说明](docs/profile-sync.md#脚本与-json)。
 
@@ -28,7 +30,7 @@ Windows、Linux 和 macOS 均可配合 [B 版主机固件](firmware/README.md) �
 也可以用 Cargo 安装指定版本。
 
 ```sh
-cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v3.1.0 --locked --config net.git-fetch-with-cli=true
+cargo install --git https://github.com/trident-rm/DAPLink-Switch.git --tag v3.2.0 --locked --config net.git-fetch-with-cli=true
 ```
 
 ### 方法三
@@ -71,7 +73,7 @@ WSL 2 只需安装 Linux 版。先在 Windows 用 `usbipd` [转发 USB 设备](d
 2. 停止调试、烧录和串口通信，运行 `dap tui` 选择目标。
 3. 查看写入结果。若提示手动插拔，先退出界面。配置盘仍挂载时，用 `dap unmount` 卸载由 `dap` 挂载的盘，其他挂载点用原工具卸载。卸载成功后再手动重新插拔烧录器主机。
 
-重新插拔后，在 WSL 中使用前需重新转发。多支探针和挂载权限问题见[配置盘挂载说明](docs/reference.md#linux-和-wsl-2-挂载配置盘)。
+重新插拔后，在 WSL 中使用前需重新转发。若意外拔出留下旧挂载，下次 `dap mount` 会尝试清理占用目标位置、且由 `dap` v3.2.0 或更高版本登记过的残留。用 `dap mount --no-auto-unmount` 可跳过本次清理。设备已离线时也可用 `dap unmount` 清理，详见[配置盘挂载说明](docs/reference.md#linux-和-wsl-2-挂载配置盘)。
 
 ## 应用 profile
 
@@ -80,7 +82,7 @@ WSL 2 只需安装 Linux 版。先在 Windows 用 `usbipd` [转发 USB 设备](d
 > [!IMPORTANT]
 > **应用 profile 会将烧录器主机切到 `master` 模式。** 当前为 `usb` 或 `slave` 时，即使地址和速率都相同，也会写入模式。请先核对无线对端的设置。`rate = "keep"` 保留原速率，仍会切换模式。
 >
-> **「已写入并校验」只确认配置文件写入成功。** 请查看后续的热切换、重启或手动插拔提示。Linux、macOS 和 WSL 2 手动插拔前先卸载或弹出配置盘。界面和 `dap status` 显示配置文件中的值，烧录前仍需核对实际连接的目标板。
+> **「已写入并校验」只确认配置文件写入成功。** 请查看后续的热切换、重启或手动插拔提示。需要手动插拔时，TUI 会在烧录器主机和 Profile 列表之间显示[三行黄色提醒（Linux 模拟截图）](docs/replug.png)。Linux、macOS 和 WSL 2 手动插拔前先卸载或弹出仍挂载的配置盘。界面和 `dap status` 显示配置文件中的值，烧录前仍需核对实际连接的目标板。
 
 ### 多台设备分别选择
 
